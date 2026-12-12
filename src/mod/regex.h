@@ -12,7 +12,8 @@
 /* A record ends at an ASCII delimiter (LF by default). Output is one
  * status byte per record: '1' match, '0' miss, '!' invalid or over limit.
  * To forward matching records verbatim, enable FORWARD and supply record
- * and capacity after process_new(). Only that mode retains input bytes. */
+ * and capacity after process_new(). With backtracking, the matcher already
+ * retains one record. Its buffer can be reused for forwarding. */
 #ifndef REGEX_PIPE_CONF_BUDGET
 #define REGEX_PIPE_CONF_BUDGET 128
 #endif
@@ -100,7 +101,10 @@ static bool regex_pipe_step(process_regex_t *self)
                     if (used > self->capacity - self->length)
                         self->error = REGEX_LIMIT;
                     else {
-                        memcpy(self->record + self->length, data, used);
+#if REGEX_CONF_BACKTRACK
+                        if (self->record != regex_record_buffer(self->matcher))
+#endif
+                            memcpy(self->record + self->length, data, used);
                         self->length += used;
                     }
                 }

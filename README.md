@@ -51,7 +51,7 @@ Process types you connect instead of write, a command line for a running system,
 ### 6. [Unicode & UTF-8 Support](./docs/unicode.md)
 Professional text handling ported from Plan 9, suitable for internationalized displays. UTF-8 everywhere, flash-resident classification tables, verified on-target under protosim.
 - **Implementation**: [`src/lib/text/utf8.h`](./src/lib/text/utf8.h), [`src/lib/text/rune16.h`](./src/lib/text/rune16.h), [`src/lib/text/rune32.h`](./src/lib/text/rune32.h)
-- [UTF-8 regular expressions](./docs/regex.md) support precompiled patterns in flash, optional runtime compilation and incremental matching directly on a pipe.
+- [UTF-8 regular expressions](./docs/regex.md) support flash patterns, optional runtime compilation, streaming Thompson matching and bounded backtracking with numbered backreferences.
 
 ---
 
@@ -146,7 +146,7 @@ Most examples in this repository include a `.ino` file. These folders also defin
 | [**ELF Loader Design**](./docs/elf-loader-design.pdf) | Functional and technical design of the streaming ELF loader and the bootloader, with measurements. |
 | [**The Examples**](./examples/README.md) | The examples as a course, track by track. |
 | [**Unicode**](./docs/unicode.md) | UTF-8 codec strictness, rune16/rune32 tables, `PROTODUINO_UNICODE_LEVEL`. |
-| [**Regular expressions**](./docs/regex.md) | Configurable Thompson matcher, pattern compiler, byte spans and streaming validation. |
+| [**Regular expressions**](./docs/regex.md) | Thompson and backtracking engines, pattern compiler, byte spans and pipe validation. |
 | [**mcurses**](./docs/mcurses.md) | Lean terminal output driver — VT/ANSI escapes over an `ipc_pipe_t`. |
 | [**TUI**](./docs/tui.md) | Damage-tracked, Clay-inspired terminal UI layout engine (output side). |
 | [**TUI Roadmap**](./docs/tui-roadmap.md) | *Future* Option C: full virtual-terminal cell buffer + diff rendering. |

@@ -56,6 +56,42 @@ CC_EXTERN regex_status_t regex_compile(regex_compiler_t *compiler, regex_program
 #endif
 
 typedef struct { uint32_t begin, end; } regex_span_t;
+#if REGEX_CONF_BACKTRACK
+/* A rollback snapshot. Use 16-bit offsets inside bounded records and
+ * reserve UINT16_MAX for groups which have not participated. */
+typedef struct {
+    uint16_t pos;
+    uint8_t pc;
+#if REGEX_CONF_REPEAT
+    uint8_t seen[(REGEX_CONF_MAX_STATES + 7) / 8];
+#endif
+#if REGEX_CONF_CAPTURES
+    struct { uint16_t begin, end; } group[REGEX_CONF_CAPTURES];
+#endif
+} regex_thread_t;
+
+/* Alternatives depend on the input as well as the program size. */
+#define REGEX_WORKSPACE(name, states) regex_thread_t name[REGEX_CONF_BACKTRACK_FRAMES]
+
+typedef struct {
+    regex_program_t program;
+    regex_thread_t *stack, path;
+    utf8_feed_t decoder;
+    uint32_t steps_left;
+    uint16_t depth, capacity, length, start;
+    uint8_t flags, phase, status;
+#if REGEX_CONF_CLASSES
+    uint8_t range, remaining;
+    bool negate;
+#endif
+#if REGEX_CONF_BACKREF
+    uint16_t ref, ref_end;
+#endif
+#if REGEX_CONF_STREAM
+    uint8_t record[REGEX_CONF_BACKTRACK_BYTES];
+#endif
+} regex_t;
+#else
 typedef struct {
     uint8_t pc;
 #if REGEX_CONF_SPANS
@@ -84,6 +120,7 @@ typedef struct {
     bool negate;
 #endif
 } regex_t;
+#endif
 
 /* Pass sizeof(workspace) in bytes. Use flags 0 for a full-record match. */
 CC_EXTERN regex_status_t regex_init(regex_t *m, const regex_program_t *p,
@@ -92,6 +129,11 @@ CC_EXTERN void regex_reset(regex_t *m);
 CC_EXTERN regex_status_t regex_match(regex_t *m, const void *input, size_t len);
 
 #if REGEX_CONF_STREAM
+#if REGEX_CONF_BACKTRACK
+/* The pipe adapter may use the same storage for forwarding. The bytes
+ * remain valid until the next feed, including across regex_reset(). */
+static inline uint8_t *regex_record_buffer(regex_t *m) { return m->record; }
+#endif
 /* Subtracts work from *budget. Discard precisely *used bytes, even on
  * YIELD. Resume with the unread suffix. Finish explicitly at record end,
  * repeating finish on YIELD. Results are final only after finish. */

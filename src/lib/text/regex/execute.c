@@ -1,5 +1,6 @@
 #include "internal.h"
-#if REGEX_CONF_ENABLED
+#if REGEX_CONF_ENABLED && !REGEX_CONF_BACKTRACK
+#include "match.h"
 #include <string.h>
 
 /* A position is evaluated with one scalar of lookahead, or explicit EOF.
@@ -19,18 +20,7 @@ void regex_reset(regex_t *m)
 regex_status_t regex_init(regex_t *m, const regex_program_t *p,
                           regex_thread_t *workspace, size_t bytes, uint8_t flags)
 {
-    if (!m || !p || !workspace) return REGEX_INVALID_ARGUMENT;
-    if (!p->size || !p->states) return REGEX_BAD_PROGRAM;
-    if (bytes / sizeof(*workspace) < 2u * p->states) return REGEX_LIMIT;
-    if (flags & ~((REGEX_CONF_SEARCH ? REGEX_SEARCH : 0) |
-                  (REGEX_CONF_IGNORECASE ? REGEX_ICASE : 0)))
-        return REGEX_UNSUPPORTED;
-    m->program = *p;
-    m->flags = flags;
-    m->current = workspace;
-    m->next = workspace + p->states;
-    regex_reset(m);
-    return REGEX_OK;
+    return rx_prepare(m, p, workspace, bytes, flags);
 }
 
 #if REGEX_CONF_SPANS
@@ -42,47 +32,6 @@ bool regex_span(const regex_t *m, uint8_t group, regex_span_t *out)
     if (span.begin == UINT32_MAX || span.end == UINT32_MAX) return false;
     *out = span;
     return true;
-}
-#endif
-
-static bool equal(const regex_t *m, rune32_t r)
-{
-    rune32_t c = m->decoder.value;
-#if REGEX_CONF_IGNORECASE
-    if (m->flags & REGEX_ICASE)
-        return rune32_tolower(c) == rune32_tolower(r);
-#endif
-    return c == r;
-}
-
-#if REGEX_CONF_CLASSES
-static bool in_range(const regex_t *m, uint16_t at)
-{
-    rune32_t c = m->decoder.value;
-    rune32_t lo = rx_value(&m->program, at);
-#if REGEX_CONF_NAMED
-    if (lo >= RX_PREDICATE) {
-        uint8_t key = (uint8_t)(lo - RX_PREDICATE);
-        bool digit = c >= '0' && c <= '9';
-        bool ok;
-        switch (key | 32) {
-        case 'd': ok = digit; break;
-        case 's': ok = rune32_isspace(c); break;
-        default: ok = c == '_' || digit || rune32_isalpha(c); break;
-        }
-        return (key & 32) ? ok : !ok;
-    }
-#endif
-    rune32_t hi = rx_value(&m->program, at + 3);
-    if (lo == hi) return equal(m, lo);
-    if (lo <= c && c <= hi) return true;
-#if REGEX_CONF_IGNORECASE
-    if (m->flags & REGEX_ICASE) {
-        rune32_t lower = rune32_tolower(c), upper = rune32_toupper(c);
-        return (lo <= lower && lower <= hi) || (lo <= upper && upper <= hi);
-    }
-#endif
-    return false;
 }
 #endif
 

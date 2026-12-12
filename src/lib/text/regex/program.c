@@ -13,11 +13,15 @@ static regex_status_t validate(regex_program_t *p, size_t size)
     p->states = n;
     p->start = rx_read(p, 5);
     p->groups = rx_read(p, 6);
+    uint8_t features = rx_read(p, 7);
     if (p->start >= n || size != rx_range(p, ranges))
         return REGEX_BAD_PROGRAM;
 #if REGEX_CONF_MAX_STATES < 255
     if (n > REGEX_CONF_MAX_STATES)
         return REGEX_LIMIT;
+#endif
+#if !REGEX_CONF_BACKREF
+    if (features & RX_REF) return REGEX_UNSUPPORTED;
 #endif
     if (p->groups > REGEX_CONF_CAPTURES)
         return REGEX_LIMIT;
@@ -50,6 +54,12 @@ static regex_status_t validate(regex_program_t *p, size_t size)
             if (arg < 2 || arg / 2 > p->groups) return REGEX_BAD_PROGRAM;
             required |= RX_SAVE;
             break;
+#if REGEX_CONF_BACKREF
+        case RX_BACKREF:
+            if (!arg || arg > p->groups) return REGEX_BAD_PROGRAM;
+            required |= RX_REF;
+            break;
+#endif
         default: return REGEX_BAD_PROGRAM;
         }
     }
@@ -61,13 +71,17 @@ static regex_status_t validate(regex_program_t *p, size_t size)
         else if (!rune32_isvalid(lo) || !rune32_isvalid(hi) || lo > hi)
             return REGEX_BAD_PROGRAM;
     }
-    if (!accept || required != rx_read(p, 7))
+    if (!accept || required != features)
         return REGEX_BAD_PROGRAM;
+#if REGEX_CONF_BACKREF
+    if ((required & RX_REF) && !(required & RX_SAVE)) return REGEX_BAD_PROGRAM;
+#endif
     const unsigned enabled = (REGEX_CONF_CLASSES ? RX_CLASSES : 0)
         | (REGEX_CONF_NAMED ? RX_NAMED : 0)
         | (REGEX_CONF_ALTERNATION ? RX_ALT : 0)
         | (REGEX_CONF_REPEAT ? RX_REPEAT : 0)
-        | (REGEX_CONF_CAPTURES ? RX_SAVE : 0);
+        | (REGEX_CONF_CAPTURES ? RX_SAVE : 0)
+        | (REGEX_CONF_BACKREF ? RX_REF : 0);
     if (required & ~enabled)
         return REGEX_UNSUPPORTED;
     p->size = (uint16_t)size;

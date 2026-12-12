@@ -4,6 +4,7 @@
 #include <string.h>
 #include <lib/text/regex/regex.h>
 #include "temperature.h"
+#include "repeated.h"
 
 static regex_compiler_t compiler;
 static regex_program_t program;
@@ -66,6 +67,97 @@ static void test(const char *pattern, const char *text, uint8_t flags, regex_sta
     check(text, strlen(text), want);
 }
 
+#if REGEX_CONF_BACKREF && REGEX_CONF_REPEAT && REGEX_CONF_CLASSES && REGEX_CONF_ALTERNATION
+static regex_status_t capture(const char *pat)
+{
+    return regex_compile(&compiler, &program, bytes, sizeof(bytes),
+                         pat, strlen(pat), REGEX_CAPTURE);
+}
+
+static void references(void)
+{
+    const char pattern[] = "^([^:]+):\\1$";
+    assert(capture(pattern) == REGEX_OK);
+    assert(program.size == sizeof(repeated) && !memcmp(bytes, repeated, sizeof(repeated)));
+    assert(regex_open_P(&program, repeated) == REGEX_OK);
+    assert(regex_init(&m, &program, work, sizeof(work), 0) == REGEX_OK);
+    regex_span_t span;
+    check("温度:温度", sizeof("温度:温度") - 1, REGEX_MATCH);
+    assert(regex_span(&m, 1, &span) && span.begin == 0 && span.end == 6);
+    check("温度:湿度", sizeof("温度:湿度") - 1, REGEX_NO_MATCH);
+    assert(!regex_span(&m, 1, &span));
+    check("😀:😀", sizeof("😀:😀") - 1, REGEX_MATCH);
+    check("a\0:a\0", 5, REGEX_MATCH);
+    check("a\0:a", 4, REGEX_NO_MATCH);
+    check("a:a\xff", 4, REGEX_INVALID_UTF8);
+    check("a:a\xf0\x9f", 5, REGEX_INVALID_UTF8);
+
+    /* A failed greedy branch must rewind both its position and its tags. */
+    assert(capture("(a+)\\1") == REGEX_OK);
+    assert(regex_init(&m, &program, work, sizeof(work), 0) == REGEX_OK);
+    check("aaaa", 4, REGEX_MATCH);
+    assert(regex_span(&m, 1, &span) && span.begin == 0 && span.end == 2);
+    check("aaa", 3, REGEX_NO_MATCH);
+    assert(capture("(a|ab)\\1") == REGEX_OK);
+    assert(regex_init(&m, &program, work, sizeof(work), 0) == REGEX_OK);
+    check("abab", 4, REGEX_MATCH);
+    assert(capture("(?:(a)b|a)\\1") == REGEX_OK);
+    assert(regex_init(&m, &program, work, sizeof(work), 0) == REGEX_OK);
+    check("aa", 2, REGEX_NO_MATCH); /* group 1 never participated */
+    assert(capture("()\\1*") == REGEX_OK);
+    assert(regex_init(&m, &program, work, sizeof(work), 0) == REGEX_OK);
+    check("", 0, REGEX_MATCH);
+    check("x", 1, REGEX_NO_MATCH);
+    assert(capture("(a?)+\\1") == REGEX_OK);
+    assert(regex_init(&m, &program, work, sizeof(work), 0) == REGEX_OK);
+    check("a", 1, REGEX_MATCH);
+    assert(regex_span(&m, 1, &span) && span.begin == 1 && span.end == 1);
+#if REGEX_CONF_SEARCH
+    assert(capture("(.)\\1") == REGEX_OK);
+    assert(regex_init(&m, &program, work, sizeof(work), REGEX_SEARCH) == REGEX_OK);
+    check("🔥éé!", sizeof("🔥éé!") - 1, REGEX_MATCH);
+    assert(regex_span(&m, 0, &span) && span.begin == 4 && span.end == 8);
+    assert(regex_span(&m, 1, &span) && span.begin == 4 && span.end == 6);
+    check("xx\xff", 3, REGEX_INVALID_UTF8);
+#endif
+#if REGEX_CONF_IGNORECASE
+    assert(capture("(.)\\1") == REGEX_OK);
+    assert(regex_init(&m, &program, work, sizeof(work), REGEX_ICASE) == REGEX_OK);
+    check("Aa", 2, REGEX_MATCH);
+#if PROTODUINO_UNICODE_LEVEL > 0
+    check("Éé", sizeof("Éé") - 1, REGEX_MATCH);
+#endif
+#endif
+#if REGEX_CONF_CAPTURES >= 2
+    assert(capture("((.)\\2)\\1") == REGEX_OK);
+    assert(regex_init(&m, &program, work, sizeof(work), 0) == REGEX_OK);
+    check("xxxx", 4, REGEX_MATCH);
+    check("xxyy", 4, REGEX_NO_MATCH);
+#endif
+#if REGEX_CONF_CAPTURES >= 10
+    assert(capture("()()()()()()()()()(x)\\10") == REGEX_OK);
+    assert(regex_init(&m, &program, work, sizeof(work), 0) == REGEX_OK);
+    check("xx", 2, REGEX_MATCH);
+#endif
+    assert(capture("\\1(a)") == REGEX_SYNTAX && compiler.error_offset == 0);
+    assert(capture("(a\\1)") == REGEX_SYNTAX && compiler.error_offset == 2);
+    assert(capture("(a)\\2") == REGEX_SYNTAX && compiler.error_offset == 3);
+    assert(capture("(a)\\1234567890") == REGEX_SYNTAX);
+    assert(capture("[\\1]") == REGEX_UNSUPPORTED);
+    assert(capture("(a)\\0") == REGEX_UNSUPPORTED);
+    assert(capture("(a)\\1") == REGEX_OK);
+    const size_t n = program.size;
+    /* The penultimate instruction in this program is the reference. */
+    bytes[n - 8] = 0;
+    assert(regex_open(&program, bytes, n) == REGEX_BAD_PROGRAM);
+    bytes[n - 8] = 2;
+    assert(regex_open(&program, bytes, n) == REGEX_BAD_PROGRAM);
+    bytes[n - 8] = 1;
+    bytes[7] = 0; /* a forged feature mask cannot hide the reference */
+    assert(regex_open(&program, bytes, n) == REGEX_BAD_PROGRAM);
+}
+#endif
+
 static void boundaries(void)
 {
     const char emoji[] = "😀";
@@ -97,6 +189,15 @@ static void boundaries(void)
 int main(void)
 {
     boundaries();
+#if REGEX_CONF_BACKREF && REGEX_CONF_REPEAT && REGEX_CONF_CLASSES && REGEX_CONF_ALTERNATION
+    references();
+#elif !REGEX_CONF_BACKREF
+    assert(regex_open_P(&program, repeated) == REGEX_UNSUPPORTED);
+#if REGEX_CONF_CAPTURES
+    assert(regex_compile(&compiler, &program, bytes, sizeof(bytes),
+                         "(a)\\1", 5, REGEX_CAPTURE) == REGEX_UNSUPPORTED);
+#endif
+#endif
 #if REGEX_CONF_MAX_STATES == 255
     /* Index 254 is usable. The compiler reserves 255 for an unpatched link. */
     char many[258];
@@ -164,7 +265,13 @@ int main(void)
     test("(ab|a)*b", "aabab", 0, REGEX_MATCH);
     test("((a*)*)*b", "aaab", 0, REGEX_MATCH);
     test("(|x?)*", "xx", 0, REGEX_MATCH);
+#if REGEX_CONF_BACKTRACK
+    test("(a|aa)*b", "aaaaa", 0, REGEX_NO_MATCH);
+    /* A hard limit is a separate outcome from proving there is no match. */
+    assert(regex_match(&m, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 34) == REGEX_LIMIT);
+#else
     test("(a|aa)*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 0, REGEX_NO_MATCH);
+#endif
     test("a|ab", "ab", 0, REGEX_MATCH);
     test("a?b+", "bb", 0, REGEX_MATCH);
     assert(compile("a**") == REGEX_SYNTAX);
@@ -180,19 +287,23 @@ int main(void)
     test("^a", "ba", REGEX_SEARCH, REGEX_NO_MATCH);
     test("a$", "ba", REGEX_SEARCH, REGEX_MATCH);
     test("$", "xy", REGEX_SEARCH, REGEX_MATCH);
+#if REGEX_CONF_ALTERNATION
     test("a|ab", "😊ab", REGEX_SEARCH, REGEX_MATCH);
 #if REGEX_CONF_SPANS
     regex_span_t span;
     assert(regex_span(&m, 0, &span) && span.begin == 4 && span.end == 5);
     test("ab|a", "😊ab", REGEX_SEARCH, REGEX_MATCH);
     assert(regex_span(&m, 0, &span) && span.begin == 4 && span.end == 6);
+#if REGEX_CONF_REPEAT
     test("a.*z|b", "abcz", REGEX_SEARCH, REGEX_MATCH);
     assert(regex_span(&m, 0, &span) && span.begin == 0 && span.end == 4);
     test("(|é+)*", "é", REGEX_SEARCH, REGEX_MATCH);
     assert(regex_span(&m, 0, &span) && span.begin == 0 && span.end == 0);
 #endif
 #endif
-#if REGEX_CONF_CAPTURES && REGEX_CONF_SEARCH && REGEX_CONF_REPEAT && REGEX_CONF_ALTERNATION
+#endif
+#endif
+#if REGEX_CONF_CAPTURES >= 3 && REGEX_CONF_SEARCH && REGEX_CONF_REPEAT && REGEX_CONF_ALTERNATION
     const char *pat = "(é+)(?:/)(猫|狗)(x)?";
     assert(regex_compile(&compiler, &program, bytes, sizeof(bytes), pat, strlen(pat),
                          REGEX_CAPTURE) == REGEX_OK);
@@ -201,17 +312,21 @@ int main(void)
     assert(regex_span(&m, 1, &span) && span.begin == 4 && span.end == 8);
     assert(regex_span(&m, 2, &span) && span.begin == 9 && span.end == 12);
     assert(!regex_span(&m, 3, &span));
+#if REGEX_CONF_CAPTURES < 5
     assert(regex_compile(&compiler, &program, bytes, sizeof(bytes), "()()()()()", 10,
                          REGEX_CAPTURE) == REGEX_LIMIT);
 #endif
-#if REGEX_CONF_NAMED
+#endif
+#if REGEX_CONF_NAMED && REGEX_CONF_REPEAT
     test("\\w+[\\s]\\D\\d", "Hi_2 \t9", 0, REGEX_MATCH);
     test("\\W\\S", "😀a", 0, REGEX_MATCH);
-#else
+#elif !REGEX_CONF_NAMED
     assert(compile("\\w") == REGEX_UNSUPPORTED);
 #endif
 #if REGEX_CONF_IGNORECASE
+#if REGEX_CONF_CLASSES
     test("[A-Z]b", "aB", REGEX_ICASE, REGEX_MATCH);
+#endif
 #if PROTODUINO_UNICODE_LEVEL > 0
     test("éΩ", "Éω", REGEX_ICASE, REGEX_MATCH);
 #endif

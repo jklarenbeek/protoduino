@@ -119,7 +119,7 @@ static regex_status_t literal(builder_t *b, rune32_t *r)
     else if (*r == 't') *r = '\t';
     else if ((*r >= '0' && *r <= '9') || (*r >= 'A' && *r <= 'Z') ||
              (*r >= 'a' && *r <= 'z'))
-        return REGEX_UNSUPPORTED; /* includes backreferences */
+        return REGEX_UNSUPPORTED;
     return REGEX_OK;
 }
 
@@ -168,6 +168,26 @@ static regex_status_t character_class(builder_t *b, fragment_t *out, rune32_t na
     b->features |= RX_CLASSES;
     rune32_t arg = first | ((rune32_t)(b->ranges - first) << 8) | ((rune32_t)negate << 16);
     return emit(b, RX_CLASS, arg, out) ? REGEX_OK : REGEX_LIMIT;
+}
+#endif
+
+#if REGEX_CONF_BACKREF
+/* Only previously closed capturing groups are legal. Consume the entire
+ * decimal index so that an unavailable group never changes the pattern. */
+static regex_status_t reference(builder_t *b, const regex_frame_t *first,
+                                const regex_frame_t *frame, fragment_t *out)
+{
+    ++b->pos; /* backslash */
+    unsigned group = 0;
+    do {
+        group = group * 10u + b->pattern[b->pos++] - '0';
+        if (group > b->groups) return REGEX_SYNTAX;
+    } while (peek(b) >= '0' && peek(b) <= '9');
+    for (; frame != first; --frame)
+        if (frame->group == group) return REGEX_SYNTAX;
+    b->features |= RX_REF;
+    /* A participating empty group is a successful zero-width reference. */
+    return emit(b, RX_BACKREF, group, out) ? REGEX_OK : REGEX_LIMIT;
 }
 #endif
 
@@ -285,6 +305,13 @@ regex_status_t regex_compile(regex_compiler_t *compiler, regex_program_t *p,
             }
 #endif
             --frame;
+#if REGEX_CONF_BACKREF
+        } else if (c == '\\' && b.pos + 1 < b.len &&
+                   b.pattern[b.pos + 1] >= '1' && b.pattern[b.pos + 1] <= '9') {
+            if (!(flags & REGEX_CAPTURE)) return REGEX_UNSUPPORTED;
+            s = reference(&b, compiler->frames, frame, &item);
+            if (s != REGEX_OK) return s;
+#endif
         } else {
             s = atom(&b, &item);
             if (s != REGEX_OK) return s;

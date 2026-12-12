@@ -28,9 +28,14 @@ static void start_filter(void)
     process_new(&process_type_regex, &filter);
     filter.matcher = &m;
 #if REGEX_PIPE_CONF_FORWARD
+#if REGEX_CONF_BACKTRACK
+    filter.record = regex_record_buffer(&m);
+    filter.capacity = REGEX_CONF_BACKTRACK_BYTES;
+#else
     static uint8_t line[32];
     filter.record = line;
     filter.capacity = sizeof(line);
+#endif
 #endif
 }
 

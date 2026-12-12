@@ -7,6 +7,13 @@
 #endif
 
 #if REGEX_CONF_ENABLED
+/* Select exactly one executor for the entire build. */
+#ifndef REGEX_CONF_BACKTRACK
+#define REGEX_CONF_BACKTRACK 0
+#endif
+#if REGEX_CONF_BACKTRACK != 0 && REGEX_CONF_BACKTRACK != 1
+#error "regex: BACKTRACK must be 0 or 1"
+#endif
 #ifndef REGEX_CONF_COMPILE
 #ifdef __AVR__
 #define REGEX_CONF_COMPILE 0
@@ -46,10 +53,52 @@
 #define REGEX_CONF_STREAM 1
 #endif
 #ifndef REGEX_CONF_CAPTURES
-#define REGEX_CONF_CAPTURES 0
+#define REGEX_CONF_CAPTURES REGEX_CONF_BACKTRACK
 #endif
 #ifndef REGEX_CONF_SPANS
 #define REGEX_CONF_SPANS (REGEX_CONF_CAPTURES > 0)
+#endif
+#ifndef REGEX_CONF_BACKREF
+#define REGEX_CONF_BACKREF (REGEX_CONF_BACKTRACK && REGEX_CONF_CAPTURES > 0)
+#endif
+#if REGEX_CONF_BACKREF && (!REGEX_CONF_BACKTRACK || !REGEX_CONF_CAPTURES)
+#error "regex: BACKREF requires BACKTRACK and capture slots"
+#endif
+
+#if REGEX_CONF_BACKTRACK
+/* The step ceiling is per record, independent of scheduler time slices. */
+#ifndef REGEX_CONF_BACKTRACK_BYTES
+#ifdef __AVR__
+#define REGEX_CONF_BACKTRACK_BYTES 64
+#else
+#define REGEX_CONF_BACKTRACK_BYTES 512
+#endif
+#endif
+#ifndef REGEX_CONF_BACKTRACK_FRAMES
+#if !REGEX_CONF_ALTERNATION && !REGEX_CONF_REPEAT
+#define REGEX_CONF_BACKTRACK_FRAMES 1
+#elif defined(__AVR__)
+#define REGEX_CONF_BACKTRACK_FRAMES 24
+#else
+#define REGEX_CONF_BACKTRACK_FRAMES 64
+#endif
+#endif
+#ifndef REGEX_CONF_BACKTRACK_STEPS
+#ifdef __AVR__
+#define REGEX_CONF_BACKTRACK_STEPS 4096UL
+#else
+#define REGEX_CONF_BACKTRACK_STEPS 65536UL
+#endif
+#endif
+#if REGEX_CONF_BACKTRACK_BYTES < 1 || REGEX_CONF_BACKTRACK_BYTES > 65534
+#error "regex: BACKTRACK_BYTES must be 1..65534"
+#endif
+#if REGEX_CONF_BACKTRACK_FRAMES < 1 || REGEX_CONF_BACKTRACK_FRAMES > 65535
+#error "regex: BACKTRACK_FRAMES must be 1..65535"
+#endif
+#if REGEX_CONF_BACKTRACK_STEPS < 1 || REGEX_CONF_BACKTRACK_STEPS > 0xffffffffUL
+#error "regex: BACKTRACK_STEPS must be 1..4294967295"
+#endif
 #endif
 
 #if REGEX_CONF_MAX_STATES < 1 || REGEX_CONF_MAX_STATES > 255

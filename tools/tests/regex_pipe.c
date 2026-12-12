@@ -5,6 +5,7 @@
 #include <string.h>
 #include <mod/regex.h>
 #include "temperature.h"
+#include "repeated.h"
 
 PROCESS_INSTANCE(regex, filter);
 PROCESS_INSTANCE(regex, other);
@@ -54,6 +55,9 @@ int main(void)
     ipc_pipe_t out, out2;
     assert(regex_open_P(&program, temperature) == REGEX_OK);
     assert(regex_init(&m, &program, work, sizeof(work), 0) == REGEX_OK);
+#if REGEX_CONF_BACKTRACK
+    assert(regex_open_P(&program, repeated) == REGEX_OK);
+#endif
     assert(regex_init(&m2, &program, work2, sizeof(work2), 0) == REGEX_OK);
     ipc_pipe_init(&out, tx, sizeof(tx), NULL, NULL);
     ipc_pipe_init(&out2, tx2, sizeof(tx2), NULL, NULL);
@@ -69,16 +73,30 @@ int main(void)
 
     const char input[] = "T=-42°C\nno\n\nT=0°C\n\xff" "bad\nT=12345678°C\nT=5°C\n";
 #if REGEX_PIPE_CONF_FORWARD
+#if REGEX_CONF_BACKTRACK && PROCESS_CONF_EVENT_INBOX
+    filter.record = regex_record_buffer(&m);
+    filter.capacity = 9;
+#else
     uint8_t record[9];
     filter.record = record;
     filter.capacity = sizeof(record);
+#endif
     const char want[] = "T=-42°C\nT=0°C\nT=5°C\n";
 #else
     const char want[] = "1001!11";
 #endif
     char result[64] = {0};
     size_t sent = 0, got = 0;
-    assert(ipc_pipe_write(other.base.pipein, (const uint8_t *)"X\n", 2) == 2);
+#if REGEX_CONF_BACKTRACK
+    /* Overflow the retained record, resynchronize, then compare UTF-8
+     * captures as they wrap a three-byte pipe one byte at a time. */
+    const char second[] = "12345678901234567\n温度:温度\n温度:湿度\n😀:😀\n";
+    const char expected[] = "!101";
+#else
+    const char second[] = "X\n";
+    const char expected[] = "0";
+#endif
+    size_t other_sent = 0, other_got = 0;
     /* Fill the global queue before the first poll (post must be retried). */
     while (process_post(NULL, EVENT_INTERVAL, NULL)) {}
     for (unsigned turn = 0; turn < 12000; ++turn) {
@@ -87,7 +105,14 @@ int main(void)
         if (turn % 7 == 0) process_post(NULL, EVENT_INTERVAL, NULL);
         sent += ipc_pipe_write(filter.base.pipein, (const uint8_t *)input + sent,
                                sizeof(input) - 1 - sent);
+        if (other_sent < sizeof(second) - 1)
+            other_sent += ipc_pipe_write(other.base.pipein, (const uint8_t *)second + other_sent, 1);
         process_run();
+        uint8_t byte;
+        if (ipc_pipe_read(&out2, &byte, 1)) {
+            assert(other_got < sizeof(expected) - 1 && byte == expected[other_got]);
+            ++other_got;
+        }
         if (turn > 300 && turn % 11 == 0) {
             assert(got < sizeof(result) - 1);
             got += ipc_pipe_read(&out, (uint8_t *)result + got, 1);
@@ -98,8 +123,7 @@ int main(void)
 #if REGEX_PIPE_CONF_FORWARD
     assert(filter.dropped == 2);
 #endif
-    uint8_t byte;
-    assert(ipc_pipe_read(&out2, &byte, 1) == 1 && byte == '0');
+    assert(other_sent == sizeof(second) - 1 && other_got == sizeof(expected) - 1);
     for (unsigned i = 0; i < 50; ++i) process_run();
     assert(process_is_idle());
     puts("PASS regex pipe");

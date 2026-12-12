@@ -9,11 +9,12 @@
  * A class operand is (first range, count, negate). Each range is two u24s. */
 enum {
     RX_HEADER = 8, RX_INST = 5, RX_RANGE = 6, RX_NONE = 255,
-    RX_CLASSES = 1, RX_NAMED = 2, RX_ALT = 4, RX_REPEAT = 8, RX_SAVE = 16
+    RX_CLASSES = 1, RX_NAMED = 2, RX_ALT = 4, RX_REPEAT = 8, RX_SAVE = 16,
+    RX_REF = 32
 };
 enum {
     RX_ACCEPT, RX_LITERAL, RX_ANY, RX_BEGIN, RX_END, RX_JUMP,
-    RX_CHOICE, RX_LOOP, RX_CLASS, RX_TAG
+    RX_CHOICE, RX_LOOP, RX_CLASS, RX_TAG, RX_BACKREF
 };
 
 /* Above Unicode's maximum. Encodes the ASCII letter of a class escape. */
