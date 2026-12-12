@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Build the host tool in isolation. No Arduino, SDK or target dependencies.
+set -eu
+root="$(cd "$(dirname "$0")/.." && pwd)"
+out="$(mktemp -d)"
+trap 'rm -f "$out/regexc"; rmdir "$out"' EXIT
+"${CC:-cc}" -std=c11 -O2 -I"$root/src" -DREGEX_CONF_ENABLED=1 \
+  -DREGEX_CONF_MAX_STATES=255 -DREGEX_CONF_DEPTH=64 -DREGEX_CONF_NAMED=1 \
+  -DREGEX_CONF_CAPTURES=127 "$root/tools/regexc.c" \
+  "$root/src/lib/text/regex/"{compile,program}.c -o "$out/regexc"
+"$out/regexc" "$@"

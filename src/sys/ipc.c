@@ -167,6 +167,21 @@ size_t ipc_pipe_write(ipc_pipe_t *p, const uint8_t *src, size_t len)
   size_t written = 0;
   bool was_empty = false;
 
+#if IPC_CONF_FAST_BYTE
+  if (len == 1 && p->size) {
+    CC_ATOMIC_SHARED() {
+      size_t h = p->head;
+      size_t next = (h + 1 == p->size) ? 0 : h + 1;
+      if (next != p->tail) {
+        was_empty = h == p->tail;
+        p->buf[h] = *src;
+        CC_MEMORY_BARRIER();
+        p->head = next;
+        written = 1;
+      }
+    }
+  } else
+#endif
   CC_ATOMIC_SHARED() /* a pipe may have writers on both cores */
   {
     size_t space = ipc_pipe_space(p);
@@ -238,7 +253,12 @@ size_t ipc_pipe_read(ipc_pipe_t *p, uint8_t *dst, size_t len)
       if (first > toread)
         first = toread;
       memcpy(dst, &p->buf[t], first);
+#if IPC_CONF_FAST_BYTE
+      t += first; /* first stops at or before the end of the ring */
+      if (t == p->size) t = 0;
+#else
       t = (t + first) % p->size;
+#endif
       if (first < toread)
       {
         size_t second = toread - first;
@@ -252,6 +272,38 @@ size_t ipc_pipe_read(ipc_pipe_t *p, uint8_t *dst, size_t len)
   } /* atomic end */
 
   return read;
+}
+
+size_t ipc_pipe_peek(const ipc_pipe_t *p, const uint8_t **data)
+{
+  if (!data) return 0;
+  *data = NULL;
+  if (!p) return 0;
+  size_t count = 0;
+  CC_ATOMIC_SHARED() {
+    count = ipc_pipe_available(p);
+    if (count) {
+      if (count > p->size - p->tail) count = p->size - p->tail;
+      CC_MEMORY_BARRIER();
+      *data = p->buf + p->tail;
+    }
+  }
+  return count;
+}
+
+size_t ipc_pipe_discard(ipc_pipe_t *p, size_t len)
+{
+  if (!p || !len) return 0;
+  size_t count = 0;
+  CC_ATOMIC_SHARED() {
+    count = ipc_pipe_available(p);
+    if (count > len) count = len;
+    if (count > p->size - p->tail) count = p->size - p->tail;
+    CC_MEMORY_BARRIER();
+    p->tail += count;
+    if (p->tail == p->size) p->tail = 0;
+  }
+  return count;
 }
 
 void ipc_pipe_clear(ipc_pipe_t *p)

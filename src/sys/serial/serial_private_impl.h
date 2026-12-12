@@ -289,10 +289,10 @@ uint_fast8_t CC_TMPL_FN(flush)(void)
   if (cnt == 0)
     return 0;
 
-#if defined(CC_ARCH_RP2)
-  // A PL011 takes bytes while its FIFO has room, and its interrupt fills
-  // the FIFO from the ring (tx_enable_int fills it at once). A byte taken
-  // from the ring here, beside that interrupt, could be taken twice.
+#if defined(CC_ARCH_RP2) || IPC_CONF_FAST_BYTE
+  // Keep a single TX ring consumer under sustained traffic. On AVR the
+  // UDRE interrupt drains it. On RP2 enabling TX also fills the FIFO.
+  // Popping here as well can duplicate a byte if the ISR runs mid-pop.
   CC_TMPL2_FN(tx_enable_int)();
   return cnt;
 #else

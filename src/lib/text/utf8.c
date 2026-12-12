@@ -22,6 +22,7 @@
  */
 
 #include "utf8_iter32.h"  /* brings utf8_iter.h, utf8.h, rune32.h, rune32_t */
+#include "utf8_feed.h"
 #include <string.h>
 
 /* =========================================================================
@@ -205,12 +206,8 @@ char *utf8_ecpy(char *to, char *e, char *from)
 /* =========================================================================
  * utf8_valid / utf8_validn
  * =========================================================================
- * Previously these used utf8_torune16(), which incorrectly returned
- * DECODE_ERROR for valid 4-byte emoji sequences, causing utf8_valid()
- * to reject strings containing any emoji.
- *
- * Fixed: use utf8_torune32() so that every valid Unicode code-point
- * (U+0000–U+10FFFF, excluding surrogates) is accepted.
+ * The string decoder stops at NUL. The bounded decoder reads exactly
+ * the supplied region and treats zero as a valid scalar.
  * ========================================================================= */
 
 bool utf8_valid(const char *str)
@@ -229,17 +226,11 @@ bool utf8_valid(const char *str)
 
 bool utf8_validn(const char *str, uint16_t len)
 {
-    const char *end = str + len;
-    rune32_t    r;
-    uint8_t     n;
-
-    while (str < end && *str) {
-        n = utf8_torune32(&r, str);
-        if (!n)                       return false;
-        if (r == RUNE32_DECODE_ERROR) return false;
-        str += n;
-    }
-    return true;
+    utf8_feed_t d = {0};
+    while (len--)
+        if (utf8_feed_byte(&d, (uint8_t)*str++) == UTF8_RET_CORRUPT)
+            return false;
+    return d.need == 0;
 }
 
 /* =========================================================================

@@ -116,6 +116,13 @@ size_t ipc_pipe_write(ipc_pipe_t *p, const uint8_t *src, size_t len);
 /* Read up to len bytes from pipe into dst. Returns number of bytes read (may be 0). */
 size_t ipc_pipe_read(ipc_pipe_t *p, uint8_t *dst, size_t len);
 
+/* Single consumer: borrow the contiguous prefix without copying. A writer
+ * cannot overwrite the span until the reader releases it. No read, clear,
+ * reinitialization or other consumer may intervene between peek and discard.
+ * A wrapped prefix takes two calls. No lock is held while using the span. */
+size_t ipc_pipe_peek(const ipc_pipe_t *p, const uint8_t **data);
+size_t ipc_pipe_discard(ipc_pipe_t *p, size_t len);
+
 /* Clear pipe (drop contents) */
 void ipc_pipe_clear(ipc_pipe_t *p);
 

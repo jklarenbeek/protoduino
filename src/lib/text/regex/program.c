@@ -1,0 +1,102 @@
+#include "internal.h"
+#if REGEX_CONF_ENABLED
+
+/* Validate once before publishing a program. Never trust a feature mask
+ * to justify executing a disabled opcode. */
+static regex_status_t validate(regex_program_t *p, size_t size)
+{
+    if (size < RX_HEADER || rx_read(p, 0) != 'R' || rx_read(p, 1) != 'X' ||
+        rx_read(p, 2) != 1)
+        return REGEX_BAD_PROGRAM;
+
+    uint8_t n = rx_read(p, 3), ranges = rx_read(p, 4), required = 0;
+    p->states = n;
+    p->start = rx_read(p, 5);
+    p->groups = rx_read(p, 6);
+    if (p->start >= n || size != rx_range(p, ranges))
+        return REGEX_BAD_PROGRAM;
+#if REGEX_CONF_MAX_STATES < 255
+    if (n > REGEX_CONF_MAX_STATES)
+        return REGEX_LIMIT;
+#endif
+    if (p->groups > REGEX_CONF_CAPTURES)
+        return REGEX_LIMIT;
+
+    bool accept = false;
+    for (uint8_t i = 0; i < n; ++i) {
+        uint16_t at = rx_instruction(i);
+        uint8_t op = rx_read(p, at);
+        if (op != RX_ACCEPT && rx_read(p, at + 1) >= n)
+            return REGEX_BAD_PROGRAM;
+        rune32_t arg = rx_value(p, at + 2);
+        switch (op) {
+        case RX_ACCEPT: accept = true; break;
+        case RX_ANY: case RX_BEGIN: case RX_END: case RX_JUMP: break;
+        case RX_LITERAL:
+            if (!rune32_isvalid(arg)) return REGEX_BAD_PROGRAM;
+            break;
+        case RX_CHOICE: case RX_LOOP:
+            required |= op == RX_CHOICE ? RX_ALT : RX_REPEAT;
+            if (arg >= n) return REGEX_BAD_PROGRAM;
+            break;
+        case RX_CLASS: {
+            uint8_t first = rx_read(p, at + 2), count = rx_read(p, at + 3);
+            if (!count || first + count > ranges || rx_read(p, at + 4) > 1)
+                return REGEX_BAD_PROGRAM;
+            required |= RX_CLASSES;
+            break;
+        }
+        case RX_TAG:
+            if (arg < 2 || arg / 2 > p->groups) return REGEX_BAD_PROGRAM;
+            required |= RX_SAVE;
+            break;
+        default: return REGEX_BAD_PROGRAM;
+        }
+    }
+    for (uint8_t i = 0; i < ranges; ++i) {
+        uint16_t at = rx_range(p, i);
+        rune32_t lo = rx_value(p, at), hi = rx_value(p, at + 3);
+        if (lo >= RX_PREDICATE && rx_named(lo - RX_PREDICATE) && lo == hi)
+            required |= RX_NAMED;
+        else if (!rune32_isvalid(lo) || !rune32_isvalid(hi) || lo > hi)
+            return REGEX_BAD_PROGRAM;
+    }
+    if (!accept || required != rx_read(p, 7))
+        return REGEX_BAD_PROGRAM;
+    const unsigned enabled = (REGEX_CONF_CLASSES ? RX_CLASSES : 0)
+        | (REGEX_CONF_NAMED ? RX_NAMED : 0)
+        | (REGEX_CONF_ALTERNATION ? RX_ALT : 0)
+        | (REGEX_CONF_REPEAT ? RX_REPEAT : 0)
+        | (REGEX_CONF_CAPTURES ? RX_SAVE : 0);
+    if (required & ~enabled)
+        return REGEX_UNSUPPORTED;
+    p->size = (uint16_t)size;
+    return REGEX_OK;
+}
+
+regex_status_t regex_open(regex_program_t *p, const uint8_t *bytes, size_t size)
+{
+    if (!p || !bytes) return REGEX_INVALID_ARGUMENT;
+    *p = (regex_program_t){ .bytes = bytes };
+    return validate(p, size);
+}
+
+#ifdef __AVR__
+#ifdef RAMPZ
+regex_status_t regex_open_far(regex_program_t *p, uint_farptr_t flash, size_t size)
+{
+    if (!p) return REGEX_INVALID_ARGUMENT;
+    /* A generated header usually ends up low in flash. Use near reads
+     * only if the entire program fits in the first 64 KiB. */
+    *p = (regex_program_t){ .bytes = (const uint8_t *)(uintptr_t)flash, .flash = flash,
+                            .in_flash = flash + size <= 0x10000UL ? 1 : 2 };
+#else
+regex_status_t regex_open_near(regex_program_t *p, const uint8_t *flash, size_t size)
+{
+    if (!p) return REGEX_INVALID_ARGUMENT;
+    *p = (regex_program_t){ .bytes = flash, .in_flash = 1 };
+#endif
+    return validate(p, size);
+}
+#endif
+#endif

@@ -8,5 +8,6 @@
 #include "./sys/ipc.conf.h"
 #include "./sys/pt/pipe.conf.h"
 #include "./sys/process.conf.h"
+#include "./lib/text/regex/regex.conf.h"
 
 #endif

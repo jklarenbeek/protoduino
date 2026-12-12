@@ -204,7 +204,7 @@ Characteristics:
 
 * Never blocks
 * Writes as much as fits
-* Zero copy
+* Copies the accepted bytes into the ring
 * If pipe transitions from **empty → non-empty**, the wake callback fires
 
 Errors handled via return length (0 = overflow).
@@ -221,21 +221,33 @@ size_t n = ipc_pipe_read(&pipe, buf, sizeof(buf));
 Reads up to requested bytes
 (returns 0 if empty).
 
+### Borrowing bytes in place
+
+A single consumer can inspect the next contiguous part of the ring directly.
+
+```c
+const uint8_t *data;
+size_t available = ipc_pipe_peek(&pipe, &data);
+if (available) {
+    size_t used = consume(data, available);
+    ipc_pipe_discard(&pipe, used);
+}
+```
+
+Keep `used` between zero and `available`. At wraparound, peek again for
+the second part. The producer may append while the consumer is reading.
+The tail protects the borrowed bytes from reuse until discard. No lock is
+held during `consume`. Do not read, clear or reinitialize this pipe or
+allow another consumer to intervene during the borrow. Release the span
+before yielding. The [regex module](regex.md) uses this contract.
+
 ---
 
 # 2.4 Atomicity and ISR-safety
 
-All pointer and head/tail modifications are wrapped in:
-
-```
-CC_ATOMIC_RESTORE() { ... }
-```
-
-This ensures:
-
-* No race between ISR and kernel
-* No partial modifications
-* No corrupted pointers or ring state
+Reads, writes, peek and discard use `CC_ATOMIC_SHARED()` for ring access.
+On AVR it saves and restores interrupt state. On RP2 it also serializes
+the cores with a spin lock. A wake callback runs outside the critical section.
 
 ---
 
@@ -347,9 +359,11 @@ Trying to unify both in one structure makes everything slower.
 
 ---
 
-## 6.2 Zero Copy = Zero Overhead
+## 6.2 Choosing when to copy
 
-All IPC interactions avoid copying unless *you* explicitly choose to copy.
+Messages carry pointers. Pipe writes store bytes in a ring. Use
+`ipc_pipe_read` for a private copy or `ipc_pipe_peek` and
+`ipc_pipe_discard` to process bytes where they are.
 
 ---
 

@@ -36,12 +36,14 @@ target_compile_options(protoduino PUBLIC -include "$HERE/core-rp2/core.h" $DEFS)
 target_compile_options(protoduino PRIVATE $WARN_FLAGS)
 target_link_libraries(protoduino PUBLIC pico_stdlib hardware_adc hardware_pwm hardware_flash hardware_sync pico_multicore)
 add_executable($NAME sketch.cpp "$HERE/core-rp2/core.c")
+target_include_directories($NAME PRIVATE "$(dirname "$INO")")
 target_compile_options($NAME PRIVATE -w -fpermissive)
 target_link_libraries($NAME protoduino)
 pico_enable_stdio_uart($NAME 0)
 pico_enable_stdio_usb($NAME 0)
 CMAKE
-cmake -S "$B" -B "$B/build" -DPICO_BOARD=$BOARD -DPICO_PLATFORM=$PLATFORM > "$B/configure.log" 2>&1 || { tail -20 "$B/configure.log"; exit 1; }
+# Only an ELF is requested. Avoid a picotool download just for disassembly.
+cmake -S "$B" -B "$B/build" -DPICO_BOARD=$BOARD -DPICO_PLATFORM=$PLATFORM -DPICO_NO_COPRO_DIS=1 > "$B/configure.log" 2>&1 || { tail -20 "$B/configure.log"; exit 1; }
 make -C "$B/build" -j"$(nproc 2>/dev/null || echo 4)" > "$B/build.log" 2>&1 || { grep -E "error|Error" "$B/build.log" | head -20; exit 1; }
 [ -n "$WARN" ] && grep -E "warning:" "$B/build.log" | grep "$LIB" | sort -u
 cp "$B/build/$NAME.elf" "$OUT/$NAME.elf"

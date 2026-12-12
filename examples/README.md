@@ -58,6 +58,7 @@ sketch decides what is connected to what.
 | `31-filter` | A filter between a device and itself: `serial:0 \| upper \| serial:0`. |
 | `32-sensor` | A source that measures: `vcc \| serial:0`. No part and no pin needed. |
 | `33-your-own-module` | Writing one: the five rules of a module, in a sketch. |
+| [`34-regex`](4-modules/34-regex) | Validate UTF-8 serial records on a pipe, optionally on the second RP core. See the [build flags](../docs/regex.md). |
 
 ## 5 Systems
 
@@ -117,6 +118,7 @@ Terminal output and input, independent of tracks 4 to 6.
 | `24-ansi-keys` | Keys: arrows, function keys, modifiers. |
 | `25-tui-robust` | The layout engine against hostile input. |
 | `26-rune-conformance` | The Unicode tables, checked on the part. |
+| [`27-regex`](7-text-ui/27-regex) | Run a flash pattern, feed one byte at a time and optionally compile in RAM. Build with `-DREGEX_CONF_ENABLED=1`. |
 
 ## Building outside the Arduino IDE
 

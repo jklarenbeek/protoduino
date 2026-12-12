@@ -1,0 +1,106 @@
+/* Drive real scheduler turns with a one-operation budget, a tiny input
+ * ring, a busy event queue, a stalled output and a competing process. */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <mod/regex.h>
+#include "temperature.h"
+
+PROCESS_INSTANCE(regex, filter);
+PROCESS_INSTANCE(regex, other);
+PROCESS(observer, "observer", 4);
+static unsigned visits;
+PROCESS_THREAD(observer, ev, data)
+{
+    (void)pt_process;
+    (void)ev;
+    (void)data;
+    ++visits;
+    return PT_WAITING;
+}
+
+static void check_ring(void)
+{
+    uint8_t bytes[17], input[64], output[64];
+    for (unsigned i = 0; i < sizeof(input); ++i) input[i] = (uint8_t)(i + 1);
+    for (size_t size = 2; size <= sizeof(bytes); ++size) {
+        ipc_pipe_t ring;
+        assert(ipc_pipe_init(&ring, bytes, size, NULL, NULL) == ERR_SUCCESS);
+        for (size_t start = 0; start < size; ++start) {
+            assert(ipc_pipe_write(&ring, input, size) == size - 1);
+            assert(!ipc_pipe_write(&ring, input, 1));
+            const uint8_t *view;
+            size_t n = ipc_pipe_peek(&ring, &view);
+            assert(n && !memcmp(view, input, n));
+            assert(ipc_pipe_discard(&ring, size) == n);
+            assert(ipc_pipe_read(&ring, output, size) == size - 1 - n);
+            assert(!memcmp(output, input + n, size - 1 - n));
+            assert(ipc_pipe_write(&ring, input, 1) == 1);
+            assert(ipc_pipe_read(&ring, output, 1) == 1 && *output == *input);
+            assert(ipc_pipe_write(&ring, input, 1) == 1);
+            assert(ipc_pipe_discard(&ring, 1) == 1);
+        }
+    }
+}
+
+int main(void)
+{
+    check_ring();
+    regex_program_t program;
+    regex_t m, m2;
+    REGEX_WORKSPACE(work, temperature_states);
+    REGEX_WORKSPACE(work2, temperature_states);
+    uint8_t tx[3], tx2[3];
+    ipc_pipe_t out, out2;
+    assert(regex_open_P(&program, temperature) == REGEX_OK);
+    assert(regex_init(&m, &program, work, sizeof(work), 0) == REGEX_OK);
+    assert(regex_init(&m2, &program, work2, sizeof(work2), 0) == REGEX_OK);
+    ipc_pipe_init(&out, tx, sizeof(tx), NULL, NULL);
+    ipc_pipe_init(&out2, tx2, sizeof(tx2), NULL, NULL);
+    process_init(NULL);
+    assert(process_new(&process_type_regex, &filter));
+    assert(process_new(&process_type_regex, &other));
+    assert(process_new(&process_type_observer, &observer));
+    filter.matcher = &m;
+    other.matcher = &m2;
+    assert(process_connect_pipe(&filter.base, &out));
+    assert(process_connect_pipe(&other.base, &out2));
+    for (unsigned i = 0; i < 3; ++i) process_run(); /* dispatch the three INITs */
+
+    const char input[] = "T=-42°C\nno\n\nT=0°C\n\xff" "bad\nT=12345678°C\nT=5°C\n";
+#if REGEX_PIPE_CONF_FORWARD
+    uint8_t record[9];
+    filter.record = record;
+    filter.capacity = sizeof(record);
+    const char want[] = "T=-42°C\nT=0°C\nT=5°C\n";
+#else
+    const char want[] = "1001!11";
+#endif
+    char result[64] = {0};
+    size_t sent = 0, got = 0;
+    assert(ipc_pipe_write(other.base.pipein, (const uint8_t *)"X\n", 2) == 2);
+    /* Fill the global queue before the first poll (post must be retried). */
+    while (process_post(NULL, EVENT_INTERVAL, NULL)) {}
+    for (unsigned turn = 0; turn < 12000; ++turn) {
+        if (turn == 2) assert(process_pause(&filter.base));
+        if (turn == 25) assert(process_resume(&filter.base));
+        if (turn % 7 == 0) process_post(NULL, EVENT_INTERVAL, NULL);
+        sent += ipc_pipe_write(filter.base.pipein, (const uint8_t *)input + sent,
+                               sizeof(input) - 1 - sent);
+        process_run();
+        if (turn > 300 && turn % 11 == 0) {
+            assert(got < sizeof(result) - 1);
+            got += ipc_pipe_read(&out, (uint8_t *)result + got, 1);
+        }
+    }
+    assert(visits > 100 && sent == sizeof(input) - 1);
+    assert(got == sizeof(want) - 1 && !memcmp(result, want, got));
+#if REGEX_PIPE_CONF_FORWARD
+    assert(filter.dropped == 2);
+#endif
+    uint8_t byte;
+    assert(ipc_pipe_read(&out2, &byte, 1) == 1 && byte == '0');
+    for (unsigned i = 0; i < 50; ++i) process_run();
+    assert(process_is_idle());
+    puts("PASS regex pipe");
+}

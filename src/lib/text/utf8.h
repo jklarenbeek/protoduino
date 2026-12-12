@@ -112,7 +112,8 @@ CC_EXTERN int utf8_rune16nlen(rune16_t *rune, int nlen);
 CC_EXTERN bool utf8_valid(const char *str);
 
 /**
- * @brief Test validity of a bounded byte region.
+ * @brief Validate exactly len bytes, including any embedded U+0000.
+ * A sequence truncated by the boundary is invalid.
  *
  * @param str  Start of region.
  * @param len  Region length in bytes.
