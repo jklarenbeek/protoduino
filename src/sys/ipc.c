@@ -7,9 +7,8 @@
 
 /* -------------------------------------------------------------------------
  * IPC pool implementation (fixed-block free-list). Deterministic & tiny.
- * All modifications to pool's free list are wrapped in CC_ATOMIC_RESTORE()
- * so they're safe across ISR/foreground boundaries on AVR when using the
- * CC_ATOMIC_RESTORE() macro that maps to ATOMIC_BLOCK(ATOMIC_RESTORESTATE).
+ * CC_ATOMIC_SHARED() protects the free list against interrupts on AVR
+ * and callers on the other core on RP2.
  * ----------------------------------------------------------------------*/
 
 int ipc_pool_init(struct ipc_pool *p, void *buffer, size_t block_size, uint16_t n_blocks)
@@ -122,7 +121,7 @@ int ipc_msg_set_arg(ipc_msg_t *m, uint8_t idx, void *arg)
 
 /* -------------------------------------------------------------------------
  * Pipe implementation: ring buffer for bytes. Minimal, deterministic, and
- * racing protected by CC_ATOMIC_RESTORE() for atomic head/tail updates.
+ * protected by CC_ATOMIC_SHARED() during transfer and index updates.
  *
  * Notifications: writer calls wake_cb(void) if configured and if the
  * pipe changed from empty->non-empty. The wake callback must be safe to call
@@ -168,7 +167,10 @@ size_t ipc_pipe_write(ipc_pipe_t *p, const uint8_t *src, size_t len)
   bool was_empty = false;
 
 #if IPC_CONF_FAST_BYTE
-  if (len == 1 && p->size) {
+  /* Keep constant one-byte writes independent of the bulk copy path. */
+  if (len == 1) {
+    if (!p->size)
+      return 0;
     CC_ATOMIC_SHARED() {
       size_t h = p->head;
       size_t next = (h + 1 == p->size) ? 0 : h + 1;
@@ -185,9 +187,6 @@ size_t ipc_pipe_write(ipc_pipe_t *p, const uint8_t *src, size_t len)
   CC_ATOMIC_SHARED() /* a pipe may have writers on both cores */
   {
     size_t space = ipc_pipe_space(p);
-#if defined(CC_ARCH_RP2)
-    size_t before = ipc_pipe_available(p);
-#endif
     if (space == 0)
     {
       written = 0;
@@ -196,28 +195,26 @@ size_t ipc_pipe_write(ipc_pipe_t *p, const uint8_t *src, size_t len)
     {
       size_t towrite = (len <= space) ? len : space;
       size_t h = p->head;
+      was_empty = h == p->tail;
       /* first chunk until end of buffer */
       size_t first = p->size - h;
       if (first > towrite)
         first = towrite;
       memcpy(&p->buf[h], src, first);
-      h = (h + first) % p->size;
       if (first < towrite)
       {
         size_t second = towrite - first;
-        memcpy(&p->buf[h], src + first, second);
-        h = (h + second) % p->size;
+        memcpy(p->buf, src + first, second);
+        h = second; /* wrapped, and at most size - 1 bytes in total */
+      }
+      else
+      {
+        h += first;
+        if (h == p->size) h = 0;
       }
       CC_MEMORY_BARRIER(); /* the bytes before the index that shows them */
       p->head = h;
       written = towrite;
-#if defined(CC_ARCH_RP2)
-      /* empty before: the reader on the other core may have taken some of
-       * these already, and waits for the wake all the same */
-      was_empty = (towrite > 0 && before == 0);
-#else
-      was_empty = (towrite > 0 && ipc_pipe_available(p) == towrite);
-#endif
     }
   } /* atomic end */
 
@@ -253,17 +250,16 @@ size_t ipc_pipe_read(ipc_pipe_t *p, uint8_t *dst, size_t len)
       if (first > toread)
         first = toread;
       memcpy(dst, &p->buf[t], first);
-#if IPC_CONF_FAST_BYTE
-      t += first; /* first stops at or before the end of the ring */
-      if (t == p->size) t = 0;
-#else
-      t = (t + first) % p->size;
-#endif
       if (first < toread)
       {
         size_t second = toread - first;
-        memcpy(dst + first, &p->buf[t], second);
-        t = (t + second) % p->size;
+        memcpy(dst + first, p->buf, second);
+        t = second;
+      }
+      else
+      {
+        t += first;
+        if (t == p->size) t = 0;
       }
       CC_MEMORY_BARRIER(); /* read before the room is given back */
       p->tail = t;

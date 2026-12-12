@@ -289,15 +289,11 @@ uint_fast8_t CC_TMPL_FN(flush)(void)
   if (cnt == 0)
     return 0;
 
-#if defined(CC_ARCH_RP2) || IPC_CONF_FAST_BYTE
-  // Keep a single TX ring consumer under sustained traffic. On AVR the
-  // UDRE interrupt drains it. On RP2 enabling TX also fills the FIFO.
-  // Popping here as well can duplicate a byte if the ISR runs mid-pop.
-  CC_TMPL2_FN(tx_enable_int)();
-  return cnt;
-#else
-  // are the global interrupts disabled?
-  if (CC_IRQ_ENABLED())
+#ifdef CC_ARCH_AVR
+  // The UDRE ISR owns the tail while interrupts are enabled. A foreground
+  // pop could race the ISR and send the same byte twice. When interrupts
+  // are masked, flush must make progress by polling instead.
+  if (!CC_IRQ_ENABLED())
   {
     // is the transmit register empty?
     if (!CC_TMPL2_FN(tx_is_ready)())
@@ -308,10 +304,8 @@ uint_fast8_t CC_TMPL_FN(flush)(void)
     return cnt - 1;
   }
 
-  // make sure the interrupt is enabled
-  CC_TMPL2_FN(tx_enable_int)();
-
-  // and return the number of bytes in the buffer
-  return cnt;
 #endif
+  // On RP2 enabling TX also fills the hardware FIFO.
+  CC_TMPL2_FN(tx_enable_int)();
+  return cnt;
 }

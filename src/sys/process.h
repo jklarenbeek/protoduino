@@ -238,6 +238,22 @@ struct process {
 /* §7  process_type_t  –  compile-time type descriptor (PROGMEM)       */
 /* ------------------------------------------------------------------ */
 
+/* AVR loadable modules use a one-byte size in flash. A wider field
+ * occupies existing descriptor padding on RP2 and the host. */
+#ifdef CC_ARCH_AVR
+typedef uint8_t process_size_t;
+#define PROCESS_SIZE_MAX UINT8_MAX
+#else
+typedef uint16_t process_size_t;
+#define PROCESS_SIZE_MAX UINT16_MAX
+#endif
+
+#ifdef __cplusplus
+#define PROCESS_ASSERT_SIZE(t) static_assert(sizeof(t) <= PROCESS_SIZE_MAX, #t " exceeds process descriptor size")
+#else
+#define PROCESS_ASSERT_SIZE(t) _Static_assert(sizeof(t) <= PROCESS_SIZE_MAX, #t " exceeds process descriptor size")
+#endif
+
 /**
  * One descriptor per named process type, stored in PROGMEM.
  * process_new() reads it to zero-init and wire up a concrete instance.
@@ -246,10 +262,19 @@ struct process {
 typedef struct {
   const char       *name;   /**< PROGMEM – human-readable type name      */
   process_thread_t  thread; /**< entry point; also used as type identity  */
-  uint8_t           size;   /**< sizeof(concrete struct), max 255 bytes   */
+  process_size_t    size;   /**< sizeof(concrete struct)                  */
   uint8_t           prio;   /**< default scheduling priority              */
   uint8_t           type;   /**< 0 = process, 1 = device (singleton)      */
 } process_type_t;
+
+static CC_ALWAYS_INLINE process_size_t process_instance_size(const process_type_t *type)
+{
+#ifdef CC_ARCH_AVR
+  return pgm_read_byte(&type->size);
+#else
+  return type->size;
+#endif
+}
 
 /* ------------------------------------------------------------------ */
 /* §8  PROCESS_DEFINE / DEVICE_DEFINE                                  */
@@ -285,6 +310,7 @@ typedef struct {
     struct process base; /* MUST be first – §6.7.2.1 */                       \
     __VA_ARGS__                                                                \
   } process_##name##_t;                                                        \
+  PROCESS_ASSERT_SIZE(process_##name##_t);                                     \
   static const process_type_t process_type_##name CC_PROGMEM = {              \
     /*  */ process_name_##name,                                             \
      process_thread_##name,                                           \
@@ -303,6 +329,7 @@ typedef struct {
     struct process base;                                                       \
     __VA_ARGS__                                                                \
   } process_##name##_t;                                                        \
+  PROCESS_ASSERT_SIZE(process_##name##_t);                                     \
   static const process_type_t process_type_##name CC_PROGMEM = {              \
     /*  */ process_name_##name,                                             \
      process_thread_##name,                                           \
@@ -321,6 +348,7 @@ typedef struct {
     struct process base;                                                       \
     __VA_ARGS__                                                                \
   } process_##name##_t;                                                        \
+  PROCESS_ASSERT_SIZE(process_##name##_t);                                     \
   static const process_type_t process_type_##name CC_PROGMEM = {              \
     /*  */ NULL,                                                            \
      process_thread_##name,                                           \
@@ -337,6 +365,7 @@ typedef struct {
     struct process base;                                                       \
     __VA_ARGS__                                                                \
   } process_##name##_t;                                                        \
+  PROCESS_ASSERT_SIZE(process_##name##_t);                                     \
   static const process_type_t process_type_##name CC_PROGMEM = {              \
     /*  */ NULL,                                                            \
      process_thread_##name,                                           \
@@ -469,7 +498,8 @@ typedef struct {
  */
 
 #define PROCESS_BEGIN()                  PT_BEGIN(&pt_process->pt)
-#define PROCESS_END()                    PT_END(&pt_process->pt)
+/* A process without PT_FINALLY has no case for the final continuation. */
+#define PROCESS_END()                    PT_END(&pt_process->pt); return PT_FINALIZED
 #define PROCESS_EXIT()                   PT_EXIT(&pt_process->pt)
 #define PROCESS_WAIT_EVENT()             PT_YIELD(&pt_process->pt)
 #define PROCESS_WAIT_EVENT_UNTIL(c)      PT_YIELD_UNTIL(&pt_process->pt, (c))
@@ -599,8 +629,10 @@ CC_EXTERN struct process *process_new(const process_type_t *type, void *storage)
 /**
  * process_destroy(p)
  *
- * Request orderly shutdown: sets state to EXITING and arms PT_FINAL so
- * the next scheduler invocation runs any PT_FINALLY / cleanup blocks.
+ * The owner schedules PT_FINALLY even for a paused process or full local
+ * queue. Each cleanup step receives PROCESS_EVENT_EXIT and NULL. A yield
+ * requests another turn. Storage may be reused only after state is NONE.
+ * A request from a different core can be dropped if its mailbox is full.
  *
  * PROCESS_TYPE_DEVICE instances cannot be stopped at runtime; the call
  * is silently ignored for them (devices run until system reset).
@@ -614,11 +646,10 @@ CC_EXTERN void process_destroy(struct process *p);
  *
  * One iteration of the cooperative scheduler.  Call from loop().
  *
- * Execution order per call:
- *   1. If poll_requested: service all needs_poll flags (do_poll).
- *   2. Otherwise: dequeue and dispatch exactly one event (do_event).
- *
- * Keeps the worst-case latency bounded at O(N_processes) per call.
+ *   1. Receive pending mail up to each sender's current head (multicore).
+ *   2. Make one priority-ordered pass over requested polls and cleanup.
+ *   3. Dispatch at most one queued event, checking private inboxes first.
+ * A process can receive both a poll and an event. Keep each step short.
  */
 CC_EXTERN void process_run(void);
 
@@ -633,8 +664,9 @@ CC_EXTERN void process_poll(struct process *p);
 /**
  * process_post(p, ev, data)
  *
- * Enqueue an event atomically.  p == NULL broadcasts to all processes.
- * Returns 1 on success, 0 if the queue is full.
+ * Enqueue atomically. NULL broadcasts on this core. Returns 1 if queued,
+ * 0 on overflow or if the local target is inactive or exiting. A remote
+ * success means the message entered the mailbox.
  * Safe to call from ISR (uses CC_ATOMIC_RESTORE).
  *
  * If PROCESS_CONF_EVENT_INBOX is enabled and p != NULL, the event is
@@ -714,10 +746,9 @@ CC_EXTERN int process_connect_pipe(struct process *writer, ipc_pipe_t *pipe);
 /**
  * process_is_idle()
  *
- * True when no poll is pending and the event queue is empty: process_run()
- * would do nothing. This is the moment to put the processor to sleep; call
- * it with interrupts disabled, so that nothing arrives between the answer
- * and the sleep (see sys/idle.h).
+ * True when this core has no poll or cleanup to run, no queued events
+ * (including private inboxes) and no waiting mail. See sys/idle.h for
+ * the platform's check and sleep sequence.
  */
 CC_EXTERN int process_is_idle(void);
 

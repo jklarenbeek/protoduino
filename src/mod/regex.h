@@ -46,8 +46,6 @@ PROCESS_DEFINE(regex, "regex", 3,
 #endif
 );
 
-typedef char regex_process_must_fit[(sizeof(process_regex_t) <= 255) ? 1 : -1];
-
 /* Return true for a runnable continuation. Full outputs retry on the tick.
  * A borrowed prefix is released before returning to the scheduler. */
 static bool regex_pipe_step(process_regex_t *self)

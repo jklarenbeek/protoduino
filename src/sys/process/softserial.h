@@ -133,9 +133,7 @@ PROCESS_THREAD(softserial, ev, data)
 
   while (1)
   {
-    PROCESS_WAIT_EVENT_UNTIL(ipc_pipe_available(&self->tx_pipe) > 0);
-
-    ipc_pipe_read(&self->tx_pipe, &self->byte, 1);
+    PROCESS_WAIT_EVENT_UNTIL(ipc_pipe_read(&self->tx_pipe, &self->byte, 1) == 1);
     softserial_write8(self->byte);
 
     /* one byte per turn: the next one after everybody else had theirs */

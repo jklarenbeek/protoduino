@@ -97,9 +97,10 @@ Two hooks make that possible:
   platform that can sleep for a known time (the ESP32 with tickless idle)
   knows it. An AVR ignores it: its tick is itself an interrupt. The RP2040
   sets a timer alarm for it: nothing else would wake the core.
-- `PROCESS_CONF_WAKE()` runs after `process_poll()` and a successful
-  `process_post()`. It is empty on an AVR, where an interrupt ends the sleep
-  by itself. On the RP2040 it sends an event (SEV): it is latched, so work
-  given between the look and the WFE ends the wait at once, and it wakes the
-  other core too. On the ESP32 the loop is a FreeRTOS task that blocks to save
-  power, and an interrupt that gives a process work has to wake that task.
+- `PROCESS_CONF_WAKE()` runs when the scheduler requests a poll or cleanup
+  step, queues an event or sends mail to another core. It is empty on
+  an AVR, where an interrupt ends sleep by itself. On the RP2040 it
+  sends a latched event (SEV). Work arriving between the idle check and
+  WFE ends the wait at once and wakes the other core too. On the ESP32
+  the loop is a FreeRTOS task that blocks to save power, and an interrupt
+  that gives a process work has to wake that task.

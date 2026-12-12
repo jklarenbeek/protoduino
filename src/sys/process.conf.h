@@ -57,11 +57,6 @@
 #define PROCESS_CONF_PIPE_BUFFER_SIZE PT_CONF_PIPE_BUFFER_SIZE
 #endif
 
-/* Called after an interrupt (or anybody) asked the scheduler for a turn:
- * process_poll() and a successful process_post(). On a part where the loop
- * sleeps by itself when an interrupt arrives (AVR, RP2040) nothing has to
- * happen. Where the loop runs as a task of an RTOS and blocks to save power
- * (ESP32 under FreeRTOS), the port defines this to wake that task. */
 // One scheduler per core. With 2, a process belongs to the core that starts
 // it; process_post() and process_poll() for a process of the other core go
 // through a mailbox. Set it where every file of the build sees it: in
@@ -85,6 +80,9 @@
 #define PROCESS_CORE() 0
 #endif
 
+/* Wake a sleeping scheduler for a poll, cleanup step, queued event or
+ * cross-core mail. An AVR wakes on the interrupt itself. A port with a
+ * blocking scheduler task can override this hook to signal that task. */
 #ifndef PROCESS_CONF_WAKE
 #if (defined(PICO_RP2040) && PICO_RP2040) || (defined(PICO_RP2350) && PICO_RP2350) || defined(ARDUINO_ARCH_RP2040)
 // RP2040, RP2350: the loop waits with WFE (cpu/rp2/idle.h). An event sent

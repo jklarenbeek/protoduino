@@ -112,7 +112,7 @@ Terminal output and input, independent of tracks 4 to 6.
 
 | Sketch | What it adds |
 |--------|--------------|
-| `21-process-mcurses` | Cursor, colours and boxes on a VT terminal, from a process. |
+| `21-process-mcurses` | A dashboard and a line editor share one VT screen. Type `sram` to see the current heap gap. |
 | `22-tui-render` | The layout engine. Needs the RAM of an ATmega2560. |
 | `23-ansi-parser` | Reading escape sequences: the parser. |
 | `24-ansi-keys` | Keys: arrows, function keys, modifiers. |

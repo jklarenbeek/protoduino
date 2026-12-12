@@ -34,7 +34,7 @@ This document is the single authoritative reference for anyone writing code that
 | Property | Detail |
 |---|---|
 | **Zero dynamic allocation** | Every byte of SRAM is accounted for at link time. Processes, pipes, and event queues are all static arrays. |
-| **Predictable latency** | One call to `process_run()` handles at most one event or one round of polls — worst case is O(N processes). |
+| **Predictable latency** | Each `process_run()` makes at most one poll pass and handles up to one queued event. A broadcast can invoke every active process on the local core. |
 | **Ergonomic API** | The Clay-inspired macro system lets you describe a process as a type with named fields, not as a struct full of `static` locals. |
 | **Fully scalable** | Strip everything you don't need via config knobs: names, inboxes, pipelines. The minimal build is as small as Contiki's original protothread core. |
 
@@ -80,13 +80,13 @@ Because protothreads are stackless, **local variables inside a thread body do no
 
 ### 2.3 Events
 
-Processes communicate via **events**. An event is a small record `(dest, ev, data)`. Events are enqueued atomically into a fixed-size ring buffer. Each call to `process_run()` dequeues and dispatches exactly one event — keeping latency bounded.
+Processes communicate via **events**. An event is a small record `(dest, ev, data)`. A post enters a fixed-size ring atomically. Each `process_run()` checks for one queued event after servicing polls, even if a process polls itself again.
 
-If `dest == NULL`, the event is **broadcast** to every active process.
+If `dest == NULL`, the event is **broadcast** to active processes on the posting core.
 
 ### 2.4 Polls
 
-A poll is a **lightweight notification** without ring-buffer overhead. Calling `process_poll(p)` sets a flag on `p` and raises `poll_requested`. On the next `process_run()` call, all flagged processes are called with `PROCESS_EVENT_POLL` before any queued events. Polls are the right tool for ISR-to-process wakeup.
+A poll is a **lightweight notification** without ring-buffer overhead. Calling `process_poll(p)` sets a flag on `p` and raises `poll_requested`. The next poll pass calls flagged, runnable processes with `PROCESS_EVENT_POLL` before handling a queued event. Polls are the right tool for ISR-to-process wakeup.
 
 ```mermaid
 flowchart TD
@@ -204,6 +204,18 @@ process_start(&heartbeat.base, NULL);
 
 > **COMPATIBILITY** — Old code that wrote `PROCESS(name, c, p)` and then `process_start(&name, NULL)` still compiles. `&name` is `process_name_t*` which passes as `struct process*` because `base` is the first member.
 
+Each descriptor stores the size of the whole instance, including its
+`struct process` base. AVR keeps the one-byte field used by loadable
+modules and accepts up to 255 bytes. RP2 and host builds use a two-byte
+field in existing padding, allowing up to 65,535 bytes. The field offsets
+on these platforms have changed. Rebuild all translation units together.
+
+`PROCESS_DEFINE` and `DEVICE_DEFINE` reject larger instances at compile
+time. For a manually initialized descriptor, apply
+`PROCESS_ASSERT_SIZE(my_process_t);` to the complete type. Read the size
+with `process_instance_size(&process_type_name)`. Put large buffers in
+caller-owned storage when a process only needs a pointer to them.
+
 ### 4.4 `PROCESS_INSTANCE` — static single instance
 
 Declares one static, zero-initialised instance of a type. C's default static storage ensures all fields (`lc`, child `struct pt`, user data) start at zero. `process_start()` fills in the scheduler metadata (`name`, `thread`, `prio`, `type`) from the PROGMEM type descriptor before inserting the process into the list.
@@ -313,15 +325,12 @@ PROCESS_THREAD(parser, ev, data) {
 PROCESS_THREAD(sensor, ev, data) {
   PROCESS_BEGIN();
 
+  // Set up the hardware on entry, before the first wait.
   while (1) {
     PROCESS_WAIT_EVENT();
 
-    if (ev == PROCESS_EVENT_INIT) {
-      // First call — initialise hardware
-      // Cast to data to struct process_args if not NULL
-
-    } else if (ev == PROCESS_EVENT_POLL) {
-      // ISR woke us — read sensor
+    if (ev == PROCESS_EVENT_POLL) {
+      // ISR woke us to read the sensor
 
     } else if (ev == PROCESS_EVENT_MSG) {
       // Directed message with payload
@@ -329,11 +338,13 @@ PROCESS_THREAD(sensor, ev, data) {
       handle_message(m);
 
     } else if (ev == PROCESS_EVENT_EXIT) {
-      // Another process asked us to shut down
+      // A caller posted an explicit shutdown request.
       PROCESS_EXIT();
     }
   }
 
+  PT_FINALLY(&pt_process->pt)
+  // Release resources here, including on process_destroy().
   PROCESS_END();
 }
 ```
@@ -366,34 +377,27 @@ void setup() {
 
 ### 6.2 `process_run`
 
-Call from Arduino's `loop()`. Each call performs **at most one unit of work**:
+Call from Arduino's `loop()`. A process may handle both a poll and an
+event in a single turn. Keep both handlers short.
 
 ```mermaid
 flowchart TD
-    run["process_run()"]
-    poll_check{"poll_requested?"}
-    do_poll["do_poll()\nSweep all needs_poll flags\nDispatch PROCESS_EVENT_POLL to each"]
-    early["return early\n(polls always win)"]
-    do_event["do_event()\nDequeue one entry\nfrom ring buffer"]
-    inbox_check{"Per-process inbox\nenabled & non-empty?"}
-    inbox["Pop from inbox\nDispatch to owner"]
-    global_check{"Global queue\nnon-empty?"}
-    broadcast_check{"dest == NULL?"}
-    broadcast["Broadcast to all\nactive processes"]
-    directed["Dispatch to\nnamed process"]
-    idle["return 0\n(nothing to do)"]
-
-    run --> poll_check
-    poll_check -- yes --> do_poll --> early
-    poll_check -- no --> do_event
-    do_event --> inbox_check
-    inbox_check -- yes --> inbox
-    inbox_check -- no --> global_check
-    global_check -- no --> idle
-    global_check -- yes --> broadcast_check
-    broadcast_check -- yes --> broadcast
-    broadcast_check -- no --> directed
+    run["process_run()"] --> mail["Receive pending mail on multicore builds"]
+    mail --> poll{"Poll requested?"}
+    poll -- yes --> sweep["One pass in priority order, including cleanup"]
+    sweep --> inbox
+    poll -- no --> inbox{"Private inbox ready?"}
+    inbox -- yes --> dispatch["Pop one entry and check its recipient"]
+    inbox -- no --> queue{"Shared ring ready?"}
+    queue -- no --> done["Return"]
+    queue -- yes --> entry["Pop one directed event or broadcast"]
+    entry --> deliver["Visit eligible recipients"] --> done
+    dispatch --> done
 ```
+
+`process_is_idle()` checks for requested polls, scheduled cleanup, queued
+events, enabled inboxes and incoming mail. Use the platform's
+[idle routine](power.md) to avoid a race between checking and sleeping.
 
 ```c
 void loop() {
@@ -403,7 +407,7 @@ void loop() {
 
 ### 6.3 `process_start`
 
-Registers a pre-allocated static instance and sends `PROCESS_EVENT_INIT` with an optional `process_args` payload in the data argument. Only resets the protothread `lc` — user fields are the caller's responsibility. For `PROCESS_TYPE_DEVICE`, rejects if an instance with the same `thread` pointer already runs.
+Registers a pre-allocated static instance and tries to queue `PROCESS_EVENT_INIT` with an optional `process_args` payload in the data argument. Only resets the protothread `lc` — user fields are the caller's responsibility. For `PROCESS_TYPE_DEVICE`, rejects if an instance with the same `thread` pointer already runs.
 
 ```c
 // Initialise any fields the thread needs on first INIT, then start:
@@ -420,13 +424,31 @@ shell_t *s = shell_pool_alloc();
 if (s) {
   // process_new zero-inits s entirely — user fields start at 0.
   struct process *p = process_new(&process_type_shell, s);
-  if (!p) { /* queue full or singleton conflict */ }
+  if (!p) { /* singleton conflict or invalid argument */ }
 }
 ```
 
+Leave room for `PROCESS_EVENT_INIT`. Registration can currently succeed
+even if the queue is full, and an earlier broadcast can arrive before
+the queued INIT. See order 12 in the [campaign](optimization-campaign.md).
+
 ### 6.5 `process_destroy`
 
-Requests orderly shutdown. Sets state to `PROCESS_STATE_EXITING` and arms `PT_FINAL`. The next scheduler call runs any `PT_FINALLY` / cleanup blocks, then `process_unlink()` removes the process from the list and resets its state to `PROCESS_STATE_NONE`, freeing the pool slot.
+The owning scheduler marks the process `EXITING`, even when paused, and
+schedules `PT_FINALLY` through the poll flag. Cleanup needs no free queue
+slot, tick, explicit post or extra poll. A running process can request its
+own destruction. It must still return control to the scheduler.
+
+A cleanup step receives `PROCESS_EVENT_EXIT` with `NULL` data. If it yields,
+the scheduler resumes it once on the next turn. Ordinary events no longer
+reach it. Finish in a bounded number of steps. A wait for an ordinary
+message here could keep the processor awake indefinitely.
+
+After cleanup the scheduler removes the process and discards directed
+events for it in the local ring before setting its state to
+`PROCESS_STATE_NONE`. Private inboxes are reset on start. Keep the
+storage alive throughout cleanup. For a remote request, also follow the
+[mailbox lifetime rules](rp2.md#both-cores).
 
 ```c
 process_destroy(&shell_proc.base);
@@ -441,7 +463,9 @@ process_destroy(&shell_proc.base);
 
 ### 7.1 `process_post` — enqueue an event
 
-Atomically enqueues one event. Returns `1` on success, `0` if the ring buffer is full. Safe to call from ISR context. `p == NULL` broadcasts to all active processes.
+Returns `1` when queued and `0` on overflow or if a local target is
+inactive or exiting. A remote success means the message entered the
+mailbox. Safe to call from an ISR. `p == NULL` broadcasts on this core.
 
 ```c
 // Directed event with payload:
@@ -498,9 +522,9 @@ static void on_rx_byte(uint_fast8_t b) {
 | Event | Value | When sent | `data` payload |
 |---|---|---|---|
 | `PROCESS_EVENT_NONE` | `0x00` | Never sent; used as queue sentinel. | `NULL` |
-| `PROCESS_EVENT_INIT` | `0x01` | `process_start()` / `process_new()` — first event a process ever receives. | `NULL` or `struct process_args` |
-| `PROCESS_EVENT_POLL` | `0x02` | `process_poll()` sets a flag; dispatched by `do_poll()` before events. | `NULL` |
-| `PROCESS_EVENT_EXIT` | `0x03` | Convention: send to ask a process to clean up. Not auto-sent by scheduler. | `NULL` or reason code |
+| `PROCESS_EVENT_INIT` | `0x01` | Registration tries to enqueue this event. Leave room and see [startup ordering](#64-process_new). | `NULL` or `struct process_args` |
+| `PROCESS_EVENT_POLL` | `0x02` | The poll pass delivers this before queued events. | `NULL` |
+| `PROCESS_EVENT_EXIT` | `0x03` | Scheduler cleanup step. An explicit post to a live process is an ordinary event and requires a handler. | `NULL` during cleanup |
 | `PROCESS_EVENT_ERROR` | `0xFF` | Sent to the logger by `process_log()` for every log entry. | `struct error_info *` |
 | `PROCESS_EVENT_MSG` | `0x96` | User-directed message (`EVENT_MSGQ_SEC`). If leaked on exit, a warning is logged. | application-defined |
 | `PROCESS_EVENT_PIPE` | `0x44` | Pipe data ready notification (`EVENT_PIPE_READY`). | `ipc_pipe_t *` |
@@ -521,7 +545,11 @@ Define your own events as `uint8_t` constants above `0x10` to avoid collisions w
 
 ### 7.6 Per-process inbox (`PROCESS_CONF_EVENT_INBOX`)
 
-When enabled, each process has a small private inbox (depth `PROCESS_CONF_INBOX_SIZE`, default 4). Directed posts are placed in the inbox first; this reduces contention on the shared global queue and improves directed-message latency.
+Each private inbox has `PROCESS_CONF_INBOX_SIZE` slots (default 4) and
+leaves one empty. Directed posts use the inbox first, overflowing to
+the shared ring. Each turn checks inboxes in priority order before that
+ring. A continuously replenished inbox can delay other inboxes and the
+ring, even though polling alone cannot starve queued events.
 
 ```c
 // Enable in protoduino_config.h:
@@ -529,7 +557,7 @@ When enabled, each process has a small private inbox (depth `PROCESS_CONF_INBOX_
 #define PROCESS_CONF_INBOX_SIZE   8   // tune to your burst rate
 ```
 
-> **MEMORY COST** — Each inbox slot costs `sizeof(process_event_t) + sizeof(process_data_t)` bytes. On AVR that is 3 bytes/slot. An inbox of depth 8 costs 24 bytes per process.
+> **MEMORY COST** — Each inbox slot costs `sizeof(process_event_t) + sizeof(process_data_t)` bytes. On AVR that is 3 bytes/slot. An eight-slot inbox costs 24 bytes plus two one-byte indices per process on AVR.
 
 ---
 
@@ -759,13 +787,14 @@ stateDiagram-v2
     direction LR
     [*] --> NONE : static initialisation\n(all slots start here)
     NONE --> INIT : process_new() /\nprocess_start()
-    INIT --> RUNNING : process_run()\ndispatches INIT event
+    INIT --> RUNNING : first dispatch
     RUNNING --> CALLED : thread yields\n(PROCESS_WAIT_*)
     CALLED --> RUNNING : process_run()\nnext event/poll
-    CALLED --> EXITING : process_destroy()\nor thread PROCESS_EXIT()
-    RUNNING --> EXITING : thread returns\nPT_ISEXITING
-    EXITING --> RUNNING : process_run()\nruns PT_FINALLY block
-    RUNNING --> NONE : thread returns\nPT_FINALIZED\n→ process_unlink()
+    CALLED --> EXITING : process_destroy()
+    RUNNING --> EXITING : exit, error or cancellation
+    EXITING --> EXITING : cleanup yields
+    EXITING --> NONE : cleanup finishes
+    RUNNING --> NONE : PT_FINALIZED
     NONE --> [*] : slot available\nfor pool_alloc()
 ```
 
@@ -805,10 +834,10 @@ Override any knob in `src/protoduino_config.h`. Never edit `process_conf.h` dire
 
 | Knob | Default | Memory impact | Description |
 |---|---|---|---|
-| `PROCESS_CONF_EVENT_QUEUE_SIZE` | `4` | `3 bytes × N` | Global event ring capacity. Increase if you post many events before `process_run()` drains them. |
+| `PROCESS_CONF_EVENT_QUEUE_SIZE` | `4` (`3` on small AVR) | `5 bytes × N` on AVR | The ring has `N - 1` usable entries. |
 | `PROCESS_CONF_ERROR_POOL_SIZE` | `4` | `4 bytes × N` | Rotating error_info pool. Increase if your logger can be slow. |
 | `PROCESS_CONF_MAX_ARGS` | `4` | `2 + 2×N bytes` | Depth of `process_args_t argv[]`. |
-| `PROCESS_CONF_EVENT_INBOX` | `0` | `0` or `3×INBOX_SIZE` per proc | Per-process inbox. Enable for lower directed-message latency. |
+| `PROCESS_CONF_EVENT_INBOX` | `0` | `0` or `2 + 3×INBOX_SIZE` per process on AVR | Per-process inbox. Enable for lower directed-message latency. |
 | `PROCESS_CONF_INBOX_SIZE` | `4` | see above | Inbox depth per process. Active only when `EVENT_INBOX=1`. |
 | `PROCESS_CONF_PIPELINES` | `1` | `6 bytes` per process | Enable IPC pipe fields. Set to `0` to strip pipes entirely. |
 | `PROCESS_CONF_PIPELINES_MAX_STAGES` | `3` | compile-time only | Maximum stages in a pipeline chain. |
@@ -870,10 +899,10 @@ This chapter documents the internal design of `process.c` for anyone working on 
 | Variable | Type | Purpose |
 |---|---|---|
 | `events[]` | `process_event_entry[QUEUE_SIZE]` | Global ring buffer. Entries: `(dest, ev, data)`. |
-| `event_head` | `process_num_events_t` | Index of the most recently written slot. Advances on enqueue. |
+| `event_head` | `process_num_events_t` | Index of the next slot to write. Advances on enqueue. |
 | `event_tail` | `process_num_events_t` | Index of the next slot to read. Advances on dequeue. |
 | `process_list` | `struct process *` | Head of the priority-sorted intrusive linked list. |
-| `poll_requested` | `volatile uint8_t` | Non-zero when at least one process has `needs_poll` set. |
+| `poll_requested` | `volatile uint8_t` | Requests a poll pass, including any scheduled cleanup. |
 | `process_error_logger` | `struct process *` | Logger sink registered in `process_init()`. |
 | `error_pool[]` | `struct error_info[POOL_SIZE]` | Rotating pool of log entries posted to the logger. |
 | `error_pool_idx` | `uint8_t` | Monotonically incrementing index; wraps mod `POOL_SIZE`. |
@@ -886,75 +915,77 @@ stateDiagram-v2
 
     [*] --> NONE : static / memset init
 
-    NONE --> INIT : process_start() or process_new()\nenqueues PROCESS_EVENT_INIT
+    NONE --> INIT : process_start() or process_new()
 
-    INIT --> RUNNING : process_run() dispatches\nPROCESS_EVENT_INIT\n→ call_process()
+    INIT --> RUNNING : first dispatch
 
     RUNNING --> CALLED : thread returns PT_YIELDED\nor PT_WAITING
 
     CALLED --> RUNNING : process_run() dispatches\nnext event or poll\n→ call_process()
 
-    CALLED --> EXITING : process_destroy() called\nOR thread calls PROCESS_EXIT()
-
-    RUNNING --> EXITING : thread returns PT_EXITED\nor PT_ENDED or error
-
-    EXITING --> RUNNING : PT_FINAL armed\nnext process_run() tick\nruns PT_FINALLY block
-
-    RUNNING --> NONE : thread returns PT_FINALIZED\n→ process_unlink()\nslot freed for pool reuse
+    CALLED --> PAUSED : process_pause()
+    PAUSED --> CALLED : process_resume()
+    PAUSED --> EXITING : process_destroy()
+    INIT --> EXITING : process_destroy()
+    CALLED --> EXITING : process_destroy()
+    RUNNING --> EXITING : exit, error or cancellation
+    EXITING --> EXITING : cleanup yields
+    EXITING --> NONE : cleanup finishes
+    RUNNING --> NONE : PT_FINALIZED
 ```
 
 ### 13.3 `call_process` internals
 
+The scheduler sets `process_current` around the call to the thread.
+It leaves the process in `EXITING` during cleanup. Other calls run in
+`RUNNING`.
+
+| Thread result | Ordinary call | Cleanup call |
+|---|---|---|
+| Waiting or yielded | Return to `CALLED`, or arm cleanup after a self-cancellation | Request the next cleanup step without resetting the continuation |
+| Exited, ended or error | Arm `PT_FINAL` and request cleanup | Release the instance |
+| Finalized | Release the instance | Release the instance |
+
+An error goes to the configured logger before cleanup or release.
+Self-cancellation delays `PT_FINAL` until the thread returns because
+the yield itself can still write the continuation.
+
 ```mermaid
 flowchart TD
-    enter["call_process(p, ev, data)"]
-    guard{"p == NULL or\nstate == NONE?"}
-    abort["return (no-op)"]
-    mark_running["p->state = RUNNING\nprocess_current = p"]
-    invoke["ret = p->thread(p, ev, data)"]
-    clear["process_current = NULL\nrestore state (CALLED or EXITING)"]
-    isrunning{"PT_ISRUNNING(ret)?"}
-    yield_return["return (thread is\nsuspended)"]
-    isfinalized{"ret ==\nPT_FINALIZED?"}
-    unlink["process_unlink(p)\nstate → NONE\nreturn"]
-    isexiting{"PT_ISEXITING(ret)?"}
-    set_exiting["p->state = EXITING"]
-    log_error{"PT_ISERROR(ret)\n& logger set?"}
-    log["process_error(p, ev, ret)"]
-    leaked{"ev ==\nPROCESS_EVENT_MSG?"}
-    warn["process_warn(p, ev,\nERR_CLEAN_LEAKED)"]
-    arm["PT_FINAL(&p->pt)\n(arm cleanup)"]
-    done["return"]
-
-    enter --> guard
-    guard -- yes --> abort
-    guard -- no --> mark_running --> invoke --> clear
-    clear --> isrunning
-    isrunning -- yes --> yield_return
-    isrunning -- no --> isfinalized
-    isfinalized -- yes --> unlink
-    isfinalized -- no --> isexiting
-    isexiting -- yes --> set_exiting --> log_error
-    log_error -- yes --> log --> leaked
-    log_error -- no --> leaked
-    leaked -- yes --> warn --> arm --> done
-    leaked -- no --> arm
+    dispatch["Call the thread"] --> result{"Waiting or yielded?"}
+    result -- yes --> cleaning{"Already in cleanup?"}
+    cleaning -- yes --> resume["Poll again at the saved continuation"]
+    cleaning -- no --> cancelled{"Cancelled itself?"}
+    cancelled -- no --> ready["Return to CALLED"]
+    cancelled -- yes --> arm["Arm PT_FINAL and request a poll"]
+    result -- no --> finished{"Finalized or finishing cleanup?"}
+    finished -- yes --> release["Unlink and release the instance"]
+    finished -- no --> arm
 ```
 
-### 13.4 `do_poll` vs `do_event` ordering
+### 13.4 `do_poll` and `do_event` ordering
 
-`process_run()` always calls `do_poll()` first. If any process had `needs_poll` set, `do_poll()` runs them and **returns early** — `do_event()` is not called in that tick. This ensures poll notifications (e.g., ISR wakeup) are never starved by a full event queue.
+The scheduler clears `poll_requested` before the sweep. A process that
+polls itself will get another turn, and `do_event` still runs this turn.
+An ordinary poll and a broadcast both save the successor before calling
+the current thread, which can unlink itself. Destruction of another
+process schedules its cleanup. It skips any later ordinary delivery and
+can begin cleanup on this pass if the sweep has yet to reach it.
 
-`poll_requested` is cleared **before** the sweep, not after. This means an ISR that calls `process_poll()` *during* the sweep sets the flag again for the next tick without being lost.
+Unlinking can scan the process list and the local event ring. The ring
+scan moves surviving entries towards the snapshotted head in reverse
+order, preserving FIFO order. An interrupt may still append beyond that
+snapshot. Only the final tail update and release of the slot need to
+run together with interrupts masked. This does not purge remote mail.
 
 ### 13.5 Atomicity model
 
 | Operation | Protection | Reason |
 |---|---|---|
 | `enqueue_event_nolock()` | `CC_ATOMIC_RESTORE()` | ISR may call `process_post` concurrently |
-| `dequeue_event_nolock()` | `CC_ATOMIC_RESTORE()` | ISR may enqueue while main loop dequeues |
+| Ring pop in `do_event()` | `CC_ATOMIC_RESTORE()` | ISR may enqueue while main loop dequeues |
 | Inbox push/fallback | Same `CC_ATOMIC_RESTORE()` block as fallback | Ensures a post lands in exactly one of inbox or queue |
-| `process_poll()` | None needed | `needs_poll` and `poll_requested` are `uint8_t`; writes are atomic on AVR |
+| `process_poll()` | A local flag or remote mailbox | Multiple requests for one process coalesce into one poll |
 
 ### 13.6 `process_unlink` vs `process_destroy`
 
@@ -966,13 +997,13 @@ sequenceDiagram
     participant internal as process_unlink()
 
     user->>pub: process_destroy(&p)
-    pub->>pub: p->state = EXITING\nPT_FINAL(&p->pt)
-    Note over sched: next process_run() tick
-    sched->>sched: call_process(p, next_ev, data)
-    sched->>sched: p->thread runs PT_FINALLY block
-    sched->>sched: thread returns PT_FINALIZED
+    pub->>pub: set EXITING, arm PT_FINAL, request poll
+    loop once per poll pass until cleanup finishes
+        sched->>sched: call_process(p, PROCESS_EVENT_EXIT, NULL)
+    end
     sched->>internal: process_unlink(p)
-    internal->>internal: remove from process_list\np->state = NONE\np->next = NULL
+    internal->>internal: unlink and cancel queued local events for p
+    internal->>internal: set state to NONE
     Note over user: p is now a free pool slot
 ```
 
@@ -1027,7 +1058,8 @@ The rotating error pool is a circular array of `PROCESS_CONF_ERROR_POOL_SIZE` en
 | `process_start(p, args)` | Register and start a static instance. |
 | `process_new(type, storage)` | Zero-init storage, copy metadata, then start. |
 | `process_destroy(p)` | Initiate orderly shutdown (runs `PT_FINALLY`). |
-| `process_run()` | One scheduler tick. Call from `loop()`. |
+| `process_run()` | Handle pending mail, one poll pass and up to one queued event. Call from `loop()`. |
+| `process_is_idle()` | Check whether this core has work pending. |
 | `process_poll(p)` | Request `PROCESS_EVENT_POLL` — ISR-safe. |
 | `process_post(p, ev, data)` | Enqueue event atomically — ISR-safe. |
 | `process_post_from_isr(p, ev, data)` | Identical to `process_post`; ISR call-site alias. |

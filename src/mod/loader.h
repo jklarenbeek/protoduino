@@ -271,15 +271,10 @@ PROCESS_THREAD(loader, ev, data)
   else
     module_start(self->slot);
 
-  /* An event of our own brings us back for the PT_FINALLY block. */
-  process_post(pt_process, PROCESS_EVENT_EXIT, NULL);
-
   PT_CATCHANY(&pt_process->pt)
   {
     /* End with the error: the scheduler passes it to the error logger. */
     self->state = (uint8_t)PT_ERROR_STATE;
-    /* An event of our own brings us back for the PT_FINALLY block. */
-    process_post(pt_process, PROCESS_EVENT_EXIT, NULL);
     PT_THROW(&pt_process->pt, self->state);
   }
 

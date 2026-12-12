@@ -107,13 +107,13 @@ void loop() {
 
 ## 🔬 Debugging with Protosim
 
-For a seamless development experience, Protoduino is deeply integrated with [**Protosim**](https://github.com/jklarenbeek/protosim), a cycle-accurate AVR simulator built on `simavr`. Protosim allows you to debug, profile, and analyze your firmware entirely in software without physical hardware.
+[**Protosim**](https://github.com/jklarenbeek/protosim) runs compiled AVR firmware with simavr and [RP2040 and experimental RP2350 Arm firmware](./docs/rp2.md) with Bramble. Both backends can replay binary input and capture UART output. Symbolic debugging and profiling are AVR features.
 
 ### Why use Protosim?
-- **Cycle-Exact Profiling**: Identify bottlenecks by measuring the exact CPU cycles spent in each function.
+- **AVR profiling** reports simulated cycles per symbol to help identify bottlenecks.
 - **Symbolic Breakpoints**: Set breakpoints on C/C++ function names (e.g., `process_run`) instead of memory addresses.
 - **Variable Watches**: Monitor the internal state of your processes in real-time.
-- **Virtual UART**: Automatically bridges the AVR UART to a local PTY (Linux/macOS) or TCP port (Windows) for serial interaction.
+- **Virtual UART** connects to a local PTY on Linux and macOS or a loopback TCP port on Windows.
 - **GDB Integration**: Connect `avr-gdb` directly to the simulator for source-level step-debugging.
 
 ### Getting Started with Simulation
@@ -126,7 +126,7 @@ Most examples in this repository include a `.ino` file. These folders also defin
    # Run a simulation using an example circuit
    protosim examples/1-protothreads/01-pt-wait-one-basic/01-pt-wait-one-basic.elf
    ```
-4. **Connect to UART**: On Windows, open PuTTY and connect to `127.0.0.1:4000` (Telnet) to see your serial output.
+4. On Windows, use PuTTY in raw mode with the printed TCP port or [run a scripted shell session](./docs/rp2.md#windows-uart).
 
 ---
 
@@ -135,8 +135,11 @@ Most examples in this repository include a `.ino` file. These folders also defin
 | File | Description |
 |------|-------------|
 | [**Scheduler**](./docs/scheduler.md) | Kernel architecture, priority, and lifecycle. |
+| [**Optimization campaign**](./docs/optimization-campaign.md) | AVR and RP2 measurements, regression tests and open work orders. |
+| [**Memory diagnostics**](./docs/optimization-campaign.md#heap-gap-and-module-budgets) | How to read `free_mem()`, sketch sizes and module stack measurements. |
 | [**Protothreads v2**](./docs/protothreads.md) | Exception handling, yielding, and state machines. |
 | [**IPC**](./docs/ipc.md) | Deep dive into Messages and Pipes. |
+| [**Serial and UART**](./docs/serial.md) | Buffered I/O, receive callbacks and transmission progress. |
 | [**Ontology**](./docs/ontology.md) | The mathematical framework for error/event duality. |
 | [**Common Errors**](./docs/common-errors.md) | Comprehensive list of ontological error codes. |
 | [**Common Events**](./docs/common-events.md) | Comprehensive list of ontological event codes. |
@@ -146,6 +149,7 @@ Most examples in this repository include a `.ino` file. These folders also defin
 | [**ELF Loader Design**](./docs/elf-loader-design.pdf) | Functional and technical design of the streaming ELF loader and the bootloader, with measurements. |
 | [**The Examples**](./examples/README.md) | The examples as a course, track by track. |
 | [**Unicode**](./docs/unicode.md) | UTF-8 codec strictness, rune16/rune32 tables, `PROTODUINO_UNICODE_LEVEL`. |
+| [**Text examples**](./docs/text.md) | UTF-8 cursors, builders, Arduino streams and terminal output. |
 | [**Regular expressions**](./docs/regex.md) | Thompson and backtracking engines, pattern compiler, byte spans and pipe validation. |
 | [**mcurses**](./docs/mcurses.md) | Lean terminal output driver — VT/ANSI escapes over an `ipc_pipe_t`. |
 | [**TUI**](./docs/tui.md) | Damage-tracked, Clay-inspired terminal UI layout engine (output side). |

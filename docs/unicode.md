@@ -43,6 +43,48 @@ error sentinel while still consuming the offending sequence:
 strings. `utf8_fromrune16` / `utf8_fromrune32` refuse to *produce* surrogates
 or the error sentinel (they return 0).
 
+## Scanning strings and pipe buffers
+
+`utf8_strlen` and `utf8_strlen32` share a width scan. Both count a complete
+four-byte sequence once, even though a 16-bit decoder cannot represent its
+value. For malformed input they advance like the corresponding decoder.
+Use `utf8_valid` or `utf8_validn` when rejection is required.
+
+`utf8_ascii_prefix(p, len)` returns the number of leading ASCII bytes
+in a RAM span. It includes zero bytes. Like `utf8_validn`, it accepts a
+bounded region without a terminator. For example, a consumer that is at
+a UTF-8 scalar boundary can borrow a pipe span, process an ASCII prefix
+in place and release only those bytes.
+
+```c
+const uint8_t *p;
+size_t available = ipc_pipe_peek(pipe, &p);
+if (available) {
+    uint16_t limit = available > UINT16_MAX ? UINT16_MAX : (uint16_t)available;
+    uint16_t n = utf8_ascii_prefix((const char *)p, limit);
+    if (n) {
+        consume_ascii(p, n);
+        ipc_pipe_discard(pipe, n);
+    }
+}
+```
+
+When the prefix is empty, resume the byte decoder. Keep `utf8_feed_t`
+across ring wraps and scheduler turns. Validating each span separately
+would reject a scalar split at the wrap. Release the borrowed storage
+before yielding, and never retain the pointer after discard.
+
+`UTF8_CONF_NATIVE=1` enables AVR post-increment scans and an Arm Thumb
+signed-byte loop on RP2. RP2 also enables `UTF8_CONF_WORD_SCAN`, which
+checks four bounded bytes per aligned load. The C string loop always
+loads a byte at a time because its allocation can end at the terminator.
+Set `-DUTF8_CONF_NATIVE=0` for all translation units for portable C,
+or disable just the word scan with `-DUTF8_CONF_WORD_SCAN=0`.
+
+See the [optimization campaign](optimization-campaign.md) for costs and
+the benchmark. Run `bash tools/test_utf8.sh` on a host, or add `avr rp2`
+to cross-compile and run both configurations under Protosim.
+
 ## Flash layout & the stride-2 tables
 
 All classification/case tables live in flash (`CC_PROGMEM`) and are read with

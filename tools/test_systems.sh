@@ -16,7 +16,10 @@ SIM="${PROTOSIM:-$HERE/../../protosim/bin/protosim}"
 [ -x "$SIM" ] || { echo "no protosim at $SIM: build it, or set PROTOSIM"; exit 2; }
 O=tools/out; mkdir -p $O; fails=0
 
-build() { bash tools/build_sketch.sh "$@" 2>/dev/null | tail -n 1; }
+# A failed link must stop the suite before it runs a stale ELF.
+build() {
+  bash tools/build_sketch.sh "$@" 2>"$O/build.log" || { tail -15 "$O/build.log" >&2; exit 1; }
+}
 # talk <name> <protosim arguments> <step> ...
 talk() {
   local name="$1" args="$2"; shift 2
@@ -42,7 +45,9 @@ else
 fi
 
 echo "== 43-monitor: a fixed system and a shell that only looks, ATmega328P =="
-build atmega328p 16000000 examples/5-systems/43-monitor/43-monitor.ino
+# Match the RP2 test. The 1 s host wait can expire before the first
+# 2 s simulated measurement on a busy machine.
+build atmega328p 16000000 examples/5-systems/43-monitor/43-monitor.ino -DVCC_CONF_MILLIS=100
 talk "states, connections and the log are shown; nothing can be changed" "$O/43-monitor-atmega328p.elf -m atmega328p" \
   wait:1 ps expect:"blink    P 3" mods expect:"4 upper -" ipc expect:"vcc > keeper" log expect:"keeper 5 b1 21" \
   "kill blink" expect:"?" "run 4" expect:"?" ps expect:"blink    P 3"
@@ -55,7 +60,8 @@ for part in atmega328p:0x7800 atmega2560:0x3F000; do
   K=$O/42-shell-loader-$mcu.elf
   avr-strip -o $O/kernel-$mcu.elf $K                       # the same image, a shorter file to send
   node tools/module.mjs $K upper 0 -o $O/upper-$mcu-slot0.elf
-  node tools/module.mjs $K vcc 1 -o $O/vcc-$mcu-slot1.elf
+  # Capture several samples within the brief host-side connection.
+  node tools/module.mjs $K vcc 1 -o $O/vcc-$mcu-slot1.elf -DVCC_CONF_MILLIS=250
   node tools/module.mjs $K vcc 0 -o $O/vcc-$mcu-slot0.elf
   other=$O/upper-$([ $mcu = atmega328p ] && echo atmega2560 || echo atmega328p)-slot0.elf
   [ -f $other ] || other=$O/40-shell-atmega328p.elf        # not a module at all
@@ -110,7 +116,7 @@ port "after a power-on the port only looks and does settings; a reset through th
   "join ticker blink" ipc expect:"ticker > blink" "stop blink" ps expect:"blink    P 3" "cont blink" \
   "kill port" expect:"?" "join nobody blink" expect:"nobody by the name nobody"
 for m in upper blink; do for sl in 0 1; do node tools/module.mjs $K $m $sl -o $O/$m-t85-slot$sl.elf -DBLINK_CONF_BIT=4 > /dev/null; done; done
-bash tools/build_sketch.sh attiny85 8000000 examples/6-attiny/50-port/50-port.ino -DPORT_CONF_WINDOW=3 > /dev/null 2>&1
+build attiny85 8000000 examples/6-attiny/50-port/50-port.ino -DPORT_CONF_WINDOW=3
 cp $O/50-port-attiny85.elf $O/50-port-other.elf
 node tools/module.mjs $O/50-port-other.elf upper 0 -o $O/upper-other-slot0.elf > /dev/null
 build attiny85 8000000 examples/6-attiny/50-port/50-port.ino    # the build the modules are for, once more
@@ -127,9 +133,12 @@ port "modules into flash slots while the system runs; refused where they do not 
   "del 0" mods expect:"0 (free)" "get 0 $O/blink-t85-slot0.elf" mods expect:"0 blink +" \
   power wait:0.5 door expect:"levels 3 and 4: closed" mods expect:"0 blink +" mods expect:"1 blink +" \
   "del 1" expect:"are closed"
+# Start the short window after host setup and layout negotiation. Check
+# expiry before the scheduled watchdog and verify that it actually fired.
 port "the door closes when nobody uses it for its window (3 s), and a watchdog reset does not open it" $O/50-port-other.elf \
-  "-m attiny85 $TINY --reset-cause pin --reset-at 12000:watchdog" "join ticker blink" expect:"ok" wait:4 \
-  "join ticker blink" expect:"are closed" wait:7 door expect:"levels 3 and 4: closed"
+  "-m attiny85 $TINY --reset-at 10000:watchdog" reset "join ticker blink" expect:"ok" wait:4 \
+  "join ticker blink" expect:"are closed" door expect:"the last reset: power-on, reset pin" wait:7 door expect:"levels 3 and 4: closed"
+seen "the watchdog ran after the reset pin test" $O/sim.log 'watchdog reset at'
 
 echo "== 50-port on the ATtiny45: level 3, no slots =="
 build attiny45 8000000 examples/6-attiny/50-port/50-port.ino
@@ -140,6 +149,11 @@ port "closed after a power-on, open after a reset through the pin" $O/50-port-at
 # a supply of 5 V that sags to 4.0 V from 20 s to 24 s. The reset line has the pull-up of the board.
 BOARD="--warp --pin-pull B3:1 --pin-log B3 --vcc 5000 --pin-wave B2:200:0:6000 --pin-wave B2:200:14000 --vcc 4000@20000 --vcc 5000@24000"
 LINE='B3=0 at 100[0-9][0-9]\.' ; LOW='B3=0 at 202[0-9][0-9]\.' ; BACK='B3=1 at 240[0-9][0-9]\.'
+
+# The optional byte path must also fit the 4 KiB part and serve a request.
+build attiny45 8000000 examples/6-attiny/51-keeper/51-keeper.ino -DIPC_CONF_FAST_BYTE=1
+port "keeper with one-byte IPC on the ATtiny45" $O/51-keeper-attiny45.elf "-m attiny45 $TINY $BOARD" \
+  wait:1.5 resets expect:"resets after a missed heartbeat: 1"
 
 for mcu in attiny85 attiny45 attiny25; do
   case $mcu in attiny85) how="a process per stage, with the port";; attiny45) how="one process, with the port";; *) how="one process, no port";; esac
@@ -162,6 +176,34 @@ for mcu in attiny85 attiny45 attiny25; do
   echo "== 52-sentinel on the $mcu: $how =="
   build $mcu 8000000 examples/6-attiny/52-sentinel/52-sentinel.ino
   E=$O/52-sentinel-$mcu.elf
+  # With a three-byte TX capacity, the complete layout reply used to
+  # take six watchdog ticks. Check the bytes before even one tick.
+  if [ "$mcu" = attiny45 ]; then
+    node --input-type=module - "$E" "$O" <<'JS' || exit 1
+import { writeFileSync } from 'node:fs';
+import { readElf, avrImage } from './tools/lib/elf.mjs';
+const [, , file, out] = process.argv;
+const elf = readElf(file), { flash, base } = avrImage(elf);
+const addr = elf.symbols.find(s => s.name === 'port_layout').value;
+const request = Buffer.alloc(12);
+request.write('pF');
+request[2] = 17;
+request.writeUInt16LE(addr, 3);
+request[11] = request.reduce((x, b) => x ^ b, 0);
+const reply = Buffer.alloc(19);
+flash.copy(reply, 1, addr - base, addr - base + 17);
+reply[18] = reply.reduce((x, b) => x ^ b, 0xa5);
+writeFileSync(out + '/port-request.bin', request);
+writeFileSync(out + '/port-expected.bin', reply);
+JS
+    if "$SIM" "$E" -m "$mcu" $TINY --warp --run-ms 200 --uart0-baud 2000 \
+      --uart0-in-file "$O/port-request.bin" --uart0-out "$O/port-actual.bin" > "$O/sim.log" 2>&1 &&
+      cmp "$O/port-expected.bin" "$O/port-actual.bin"; then
+      echo "[PASS] full port reply before the first watchdog tick"
+    else
+      echo "[FAIL] incomplete or corrupt port reply"; fails=$((fails + 1))
+    fi
+  fi
   if [ $mcu != attiny25 ]; then
     port "temperature and supply recorded in EEPROM and shown" $E "-m $mcu $TINY --warp --vcc 3000 --adc temp:322" \
       wait:0.6 temperature expect:"lowest 24 C, highest 24 C" supply expect:"lowest 3.0 V, highest 3.0 V"

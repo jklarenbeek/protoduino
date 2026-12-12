@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readElf as readElfFile, crc16 } from './lib/elf.mjs';
+import { readElf as readElfFile, checkAvrModule, crc16 } from './lib/elf.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -103,6 +103,8 @@ const abi = [...taken].filter(([, value]) => value !== null)
 // ---- the module -------------------------------------------------------------
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'protoduino-module-'));
+process.on('exit', () => fs.rmSync(work, { recursive: true, force: true }));
+const candidate = path.join(work, 'module.elf');
 let source = moduleArg, name = path.basename(moduleArg).replace(/\.[ch]$/, '');
 if (!/\.c$/.test(moduleArg)) {
   // a process type of src/mod, or a header of your own
@@ -123,7 +125,7 @@ const gcc = [
   `-Wl,-T,${path.join(root, 'ld', 'module.ld')}`, `-Wl,-T,${path.join(work, 'kernel.ld')}`,
   '-Wl,-e,module_descriptor', '-Wl,--defsym=__do_clear_bss=0', '-Wl,--defsym=__do_copy_data=0',
   `-Wl,--defsym=__module_kernel_id=0x${kernelId.toString(16)}`, `-Wl,--defsym=__module_base=0x${address.toString(16)}`,
-  '-o', out, source, '-lgcc',
+  '-o', candidate, source, '-lgcc',
 ];
 try {
   execFileSync('avr-gcc', gcc, { stdio: ['ignore', 'inherit', 'pipe'] });
@@ -138,14 +140,17 @@ try {
     fail(`${name} has static variables. A module has no RAM of its own: its state belongs in its process struct.`);
   }
   fail(text.trim());
-} finally {
-  fs.rmSync(work, { recursive: true, force: true });
 }
 
-const size = readElf(out).sections.find((s) => s.name === '.text').size;
-if (size > slotSize) {
-  fs.rmSync(out);
-  fail(`${name} takes ${size} bytes of flash, a slot of this kernel holds ${slotSize}`);
+const moduleElf = readElf(candidate);
+const section = moduleElf.section('.text');
+if (!section || section.addr !== address) fail(`${name} has no image at the slot address`);
+let ram;
+try {
+  ram = checkAvrModule(moduleElf.bytes(section), name, address, kernelId, slotSize, ramSize);
+  fs.copyFileSync(candidate, out);
+} catch (error) {
+  fail(error.message);
 }
 console.log(`${out}: ${name} for ${mcu}, kernel ${kernelId.toString(16).padStart(4, '0')}, slot ${slot} at 0x${address.toString(16)}: ` +
-  `${size} of ${slotSize} bytes (its process struct may take ${ramSize} bytes of RAM)`);
+  `${section.size} of ${slotSize} bytes of flash, ${ram} of ${ramSize} bytes of RAM`);

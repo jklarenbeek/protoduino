@@ -12,14 +12,14 @@ The Protoduino **IPC Layer** provides two complementary, lightweight inter-proce
    A typed, small fixed-argument packet (`ipc_msg_t`) suitable for commands, requests, responses, and notifications.
 
 2. **Streaming Pipes**
-   A zero-copy byte ring buffer (`ipc_pipe_t`) designed for fast streaming (UART, sensors, audio, logging, etc.).
+   A byte ring buffer (`ipc_pipe_t`) for UART, sensors, audio and logging. Use `ipc_pipe_peek()` and `ipc_pipe_discard()` to read UTF-8 in place.
 
 Both designs are:
 
-* **deterministic** (O(1) operations)
+* **bounded** by the chosen pool and ring sizes
 * **zero-malloc** (fixed pool or static buffers)
 * **ISR-safe**
-* **atomic** (via `CC_ATOMIC_RESTORE()` from `cc.h`)
+* protected by `CC_ATOMIC_SHARED()` during transfers and pool updates
 * **scheduler-independent**
 * tailored for **8-bit AVR / low-RAM** systems
 * fully integrated with the **Event Taxonomy (`events.h`)** and **Error Taxonomy (`errors.h`)**
@@ -127,13 +127,11 @@ ipc_msg_set_arg(m, 0, pointer);
 ipc_msg_set_arg(m, 1, pointer);
 ```
 
-Your scheduler will later deliver messages as:
-
-```c
-PROCESS_EVENT_MSG, m
-```
-
-(we implement this in `process.c` later)
+Post a pointer with `process_post(target, PROCESS_EVENT_MSG, m)`.
+The scheduler does not free the message or its arguments. Keep them
+valid until consumed. If the destination can be destroyed, arrange
+for cancellation before releasing or reusing its storage. The scheduler
+can discard undelivered events when the destination exits.
 
 ---
 
@@ -185,12 +183,19 @@ ipc_pipe_init(
     &pipe,
     pipe_buffer,
     sizeof(pipe_buffer),
-    process_wake_cb,
+    process_ipc_wake,
     (void *)reader_process
 );
 ```
 
-Where `process_wake_cb` is implemented in the kernel as scheduler glue.
+The scheduler provides `process_ipc_wake` when pipelines are enabled.
+It polls the reader once when an empty pipe gains data. Reading bytes
+does not generate a notification for a blocked writer. If a reader
+yields with data left, or a writer must retry when the device frees
+space, arrange another turn. For example, the
+[ATtiny port](../src/mod/port.h) polls itself while its device drains
+a reply. A slow or disconnected device may need a driver notification
+or timeout to avoid keeping the CPU awake.
 
 ---
 
@@ -207,7 +212,12 @@ Characteristics:
 * Copies the accepted bytes into the ring
 * If pipe transitions from **empty → non-empty**, the wake callback fires
 
-Errors handled via return length (0 = overflow).
+A short return leaves the remaining bytes with the caller. A ring of
+size N holds N − 1 bytes. Each read or write copies at most two spans.
+After a wrap the second span starts at zero, so its length gives the
+new index directly. Even for a non-power-of-two ring the copy needs
+no division. `IPC_CONF_FAST_BYTE=1` also specializes one-byte writes.
+Measure both settings on the linked sketch.
 
 ---
 
@@ -243,6 +253,17 @@ before yielding. The [regex module](regex.md) uses this contract.
 
 ---
 
+### Pipes in a standalone protothread
+
+A `struct ipc_pt` contains both pipe descriptors. Initialize them using
+`ipc_pipe_init(PT_STDIN(&pt), ...)` and
+`ipc_pipe_init(PT_STDOUT(&pt), ...)` with separate backing buffers.
+`PT_PIPE_READ`, `PT_PIPE_WRITE` and `PT_PIPE_WRITE_BATCH` may yield.
+Keep their data and lengths alive across calls. A batch waits for at most
+the usable capacity of the ring. An atomic write must fit in that capacity,
+which is the backing size minus one. The [process storage test](../tools/tests/process_storage.c)
+exercises a four-byte ring with a payload spanning multiple turns.
+
 # 2.4 Atomicity and ISR-safety
 
 Reads, writes, peek and discard use `CC_ATOMIC_SHARED()` for ring access.
@@ -261,7 +282,7 @@ This means:
 * Message pools do not know about event queues
 * `process.c` remains lean, small, and focused
 
-The protoduino scheduler will attach pipes to processes later.
+Use `process_connect()` to connect the pipes published by two processes.
 
 ---
 
@@ -283,7 +304,7 @@ Initialize pipe:
 ipc_pipe_init(&uart_rx_pipe, uart_rx_buf, 64, ipc_process_wake_cb, uart_process);
 ```
 
-Now the `uart_process()` wakes whenever bytes arrive.
+The UART process now wakes when data enters an empty pipe.
 
 ---
 

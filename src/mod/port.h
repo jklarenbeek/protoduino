@@ -420,8 +420,9 @@ static void port_table_write(uint8_t slot, uint16_t entry)
   port_page_write(a);
 }
 
-// 'T': the life of a slot. The answer is a result code: 0 when done.
-static uint8_t port_slot(uint8_t slot, uint8_t what)
+// 'T': the life of a slot. Keep flash management out of the byte parser.
+// Inlining this cold path costs over 300 bytes on the ATtiny85 (avr-gcc 15).
+static CC_NO_INLINE uint8_t port_slot(uint8_t slot, uint8_t what)
 {
   struct process *p;
   uint8_t r;
@@ -435,11 +436,7 @@ static uint8_t port_slot(uint8_t slot, uint8_t what)
     // out of the table first: it does not start again, whatever happens
     if (module_is_installed(slot))
       port_table_write(slot, 0xFFFF);
-    if (p->state != PROCESS_STATE_NONE)
-    {
-      process_resume(p);
-      process_destroy(p); // it ends on its next turn
-    }
+    process_destroy(p);
     return ERR_SUCCESS;
   }
   if (what == 1)
@@ -659,6 +656,17 @@ static uint8_t port_give(process_port_t *s)
   return b;
 }
 
+/* A short device pipe may drain one byte per turn. Its wake only
+ * schedules the reader, so request another turn while blocked. */
+static CC_NO_INLINE bool port_send(struct process *p, const uint8_t *byte)
+{
+  if (ipc_pipe_write(p->pipeout, byte, 1))
+    return true;
+  if (p->pipeout)
+    process_poll(p);
+  return false;
+}
+
 PROCESS_THREAD(port, ev, data)
 {
   process_port_t *self = PROCESS_SELF(port);
@@ -694,21 +702,24 @@ PROCESS_THREAD(port, ev, data)
 
   while (1)
   {
-    /* ---- a byte; the last twelve may be a request ---- */
-    PROCESS_WAIT_EVENT_UNTIL(ipc_pipe_available(PROCESS_PIPEIN()) > 0);
-    ipc_pipe_read(PROCESS_PIPEIN(), &self->byte, 1);
+    /* Consume one byte per turn, including bytes buffered while writing. */
+    if (ipc_pipe_available(PROCESS_PIPEIN()))
+      process_poll(pt_process);
+    PROCESS_WAIT_EVENT_UNTIL(ipc_pipe_read(PROCESS_PIPEIN(), &self->byte, 1) == 1);
     if (!port_take(self))
       continue;
 
-    /* ---- the answer: status, what was asked for, check byte ---- */
+    /* A byte either fits or stays in self until the next turn. Advance
+     * the payload and checksum only after the previous byte was sent. */
     self->byte = self->status;
-    PROCESS_PIPE_WRITE(&self->byte, 1);
-    while (self->left != 0)
+    for (;;)
     {
+      PROCESS_WAIT_UNTIL(port_send(pt_process, &self->byte));
+      if (!self->left)
+        break;
       self->byte = port_give(self);
-      PROCESS_PIPE_WRITE(&self->byte, 1);
     }
-    PROCESS_PIPE_WRITE(&self->check, 1);
+    PROCESS_WAIT_UNTIL(port_send(pt_process, &self->check));
   }
 
   PT_FINALLY(&pt_process->pt)

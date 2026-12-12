@@ -47,5 +47,4 @@ cmake -S "$B" -B "$B/build" -DPICO_BOARD=$BOARD -DPICO_PLATFORM=$PLATFORM -DPICO
 make -C "$B/build" -j"$(nproc 2>/dev/null || echo 4)" > "$B/build.log" 2>&1 || { grep -E "error|Error" "$B/build.log" | head -20; exit 1; }
 [ -n "$WARN" ] && grep -E "warning:" "$B/build.log" | grep "$LIB" | sort -u
 cp "$B/build/$NAME.elf" "$OUT/$NAME.elf"
-set -- $(arm-none-eabi-size "$OUT/$NAME.elf" | tail -n 1)
-printf '%-28s flash %6d B   RAM %6d B\n' "$NAME" $(( $1 + $2 )) $(( $2 + $3 ))
+bash "$HERE/lib/sketch_size.sh" rp2 "$OUT/$NAME.elf"

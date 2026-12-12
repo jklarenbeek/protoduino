@@ -1,8 +1,9 @@
 // line.mjs - the serial line to a protoduino system: a port of this
-// computer, or the pseudo terminal of a protosim that is started here.
-// Uses stty to set up a port: Linux and macOS.
+// computer, a local Protosim TCP listener, or a pseudo terminal.
 import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
+import { createConnection } from 'node:net';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -27,22 +28,38 @@ export async function openLine({ port, baud, sim, simLog }) {
     port = fs.realpathSync(link);
     baud = null; // a pseudo terminal has no rate
   }
-  try {
-    const flag = process.platform === 'darwin' ? '-f' : '-F';
-    execFileSync('stty', [flag, port, ...(baud ? [String(baud)] : []), 'raw', '-echo'], { stdio: 'ignore' });
-  } catch (error) {
-    if (child) child.kill();
-    throw new Error(`cannot set up ${port}: ${error.message}`);
+  let fd, socket;
+  if (port.startsWith('tcp://')) {
+    // The Windows bridge speaks raw bytes. Do not send Telnet negotiation
+    // or change the UART baud rate configured by the firmware.
+    const match = /^tcp:\/\/(?:127\.0\.0\.1|localhost):([0-9]{1,5})$/.exec(port);
+    if (!match || Number(match[1]) < 1 || Number(match[1]) > 65535)
+      throw new Error('use tcp://127.0.0.1:<port> with the port printed by Protosim');
+    socket = createConnection({ host: '127.0.0.1', port: Number(match[1]), noDelay: true });
+    await once(socket, 'connect');
+  } else {
+    try {
+      const flag = process.platform === 'darwin' ? '-f' : '-F';
+      execFileSync('stty', [flag, port, ...(baud ? [String(baud)] : []), 'raw', '-echo'], { stdio: 'ignore' });
+      fd = fs.openSync(port, fs.constants.O_RDWR | fs.constants.O_NOCTTY);
+    } catch (error) {
+      if (child) child.kill();
+      throw new Error(`cannot set up ${port}: ${error.message}`);
+    }
   }
-  const fd = fs.openSync(port, fs.constants.O_RDWR | fs.constants.O_NOCTTY);
 
   const line = {
     child,
     simulated: Boolean(sim),
+    ended: false,
     pending: Buffer.alloc(0), // received, not yet looked at
     waiting: null,
 
-    write(data) { fs.writeSync(fd, typeof data === 'string' ? Buffer.from(data, 'latin1') : data); },
+    write(data) {
+      const bytes = typeof data === 'string' ? Buffer.from(data, 'latin1') : data;
+      if (socket) socket.write(bytes);
+      else fs.writeSync(fd, bytes);
+    },
 
     // true when something arrived within ms
     arrived(ms) {
@@ -56,6 +73,7 @@ export async function openLine({ port, baud, sim, simLog }) {
     async byte(seconds) {
       const end = Date.now() + seconds * 1000;
       while (line.pending.length === 0) {
+        if (line.ended) return -1;
         const left = end - Date.now();
         if (left <= 0) return -1;
         await line.arrived(Math.min(left, 50));
@@ -78,17 +96,24 @@ export async function openLine({ port, baud, sim, simLog }) {
     },
 
     close() {
+      if (socket) socket.end();
       if (child) child.kill();
       child = null;
     },
   };
 
-  fs.createReadStream(null, { fd, autoClose: false, highWaterMark: 256 })
+  const input = socket ?? fs.createReadStream(null, { fd, autoClose: false, highWaterMark: 256 });
+  input
     .on('data', (data) => {
       line.pending = Buffer.concat([line.pending, data]);
       if (line.waiting) line.waiting();
     })
     .on('error', () => {});
+
+  if (socket) socket.on('close', () => {
+    line.ended = true;
+    if (line.waiting) line.waiting();
+  });
 
   return line;
 }

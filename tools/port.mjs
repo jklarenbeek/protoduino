@@ -2,6 +2,7 @@
 // port.mjs - the shell of a protoduino system, on the PC.
 //
 //   node tools/port.mjs <sketch.elf> --port /dev/ttyUSB0 [--baud 9600] <command> ...
+//   node tools/port.mjs <sketch.elf> --port tcp://127.0.0.1:4000 ps
 //   node tools/port.mjs <sketch.elf> --sim "<protosim> <sketch.elf> [options]" <command> ...
 //
 // The part runs a port (src/mod/port.h): it reads memory, writes memory and
@@ -41,7 +42,7 @@
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { openLine } from './lib/line.mjs';
-import { readElf, avrImage, crc16 } from './lib/elf.mjs';
+import { readElf, avrImage, checkAvrModule, crc16 } from './lib/elf.mjs';
 
 const CHECK = 0xa5;
 const STATES = '?IRWXP??';
@@ -69,7 +70,7 @@ for (let i = 0; i < args.length; i++) {
   else plain.push(args[i]);
 }
 if (plain.length < 1 || (!port && !sim)) {
-  console.error('usage: port.mjs <sketch.elf> (--port <tty> [--baud <n>] | --sim "<protosim> <sketch.elf> [options]") [<command> ...]');
+  console.error('usage: port.mjs <sketch.elf> (--port <tty|tcp://127.0.0.1:port> [--baud <n>] | --sim "<protosim> <sketch.elf> [options]") [<command> ...]');
   process.exit(2);
 }
 const [file, ...commands] = plain;
@@ -351,8 +352,7 @@ async function get(slot, moduleFile) {
   if (!text || !module.symbols.find((x) => x.name === 'module_descriptor')) throw new Error(`${moduleFile} is not a module: build it with tools/module.mjs`);
   if (text.addr !== at) throw new Error(`${moduleFile} is linked for 0x${text.addr.toString(16)}, slot ${slot} is at 0x${at.toString(16)}: build it for this slot`);
   const bytes = module.bytes(text);
-  if (bytes.length > SLOTS.size) throw new Error(`${moduleFile} takes ${bytes.length} bytes, a slot holds ${SLOTS.size}`);
-  if (bytes.readUInt16LE(4) !== SLOTS.kernel) throw new Error(`${moduleFile} is linked against another build of this sketch: build it again from ${file}`);
+  checkAvrModule(bytes, moduleFile, at, SLOTS.kernel, SLOTS.size, SLOTS.ramSize);
 
   const pages = Math.ceil(bytes.length / L.page);
   for (let p = 0; p < pages; p++) {

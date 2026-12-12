@@ -219,7 +219,7 @@ static inline uint8_t module_check(uint8_t slot)
     return ERR_INIT_DEPENDENCY;
 
   type = (const process_type_t *)pgm_read_ptr(&m->type);
-  if (pgm_read_byte(&type->size) > MODULE_CONF_RAM_SIZE)
+  if (process_instance_size(type) > MODULE_CONF_RAM_SIZE)
     return ERR_HEAP_OOM;
 
   return ERR_SUCCESS;

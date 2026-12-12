@@ -91,6 +91,7 @@ ptstate_t CC_CONCAT2(process_thread_, CC_TMPL_PREFIX)(
 }
 
 // ---- PROGMEM type descriptor --------------------------------------------
+PROCESS_ASSERT_SIZE(serial_process_t);
 const process_type_t CC_CONCAT2(process_type_, CC_TMPL_PREFIX) CC_PROGMEM = {
   CC_CONCAT2(CC_TMPL_PREFIX, _name),          /* name string (PROGMEM) */
   CC_CONCAT2(process_thread_, CC_TMPL_PREFIX), /* thread entry point    */

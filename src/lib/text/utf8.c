@@ -210,27 +210,87 @@ char *utf8_ecpy(char *to, char *e, char *from)
  * the supplied region and treats zero as a valid scalar.
  * ========================================================================= */
 
+/* Non-ASCII lead. The bound protects spans. In C strings a NUL fails
+ * the continuation check before any later byte is examined. */
+static inline uint8_t valid_width(const char *str, uint16_t left)
+{
+    uint8_t b = _U8_RD(str);
+    uint8_t need = utf8_continuations(b);
+    if (!need || need >= left) return 0;
+    uint8_t first = _U8_RD(str + 1);
+    if (first < utf8_first_lo(b) || first > utf8_first_hi(b)) return 0;
+    if (need >= 2 && (_U8_RD(str + 2) & 0xc0u) != 0x80u) return 0;
+    if (need == 3 && (_U8_RD(str + 3) & 0xc0u) != 0x80u) return 0;
+    return 1 + need;
+}
+
 bool utf8_valid(const char *str)
 {
-    rune32_t r;
-    uint8_t  n;
-
     while (*str) {
-        n = utf8_torune32(&r, str);
-        if (!n)                        return false;
-        if (r == RUNE32_DECODE_ERROR)  return false;
+        uint8_t n = _U8_RD(str) < 0x80u ? 1 : valid_width(str, 4);
+        if (!n) return false;
         str += n;
     }
     return true;
 }
 
+uint16_t utf8_ascii_prefix(const char *str, uint16_t len)
+{
+    const unsigned char *p = (const unsigned char *)str;
+    uint16_t left = len;
+#if UTF8_CONF_NATIVE && defined(CC_ARCH_AVR) && defined(__AVR_HAVE_ADIW__)
+    if (left) {
+        uint8_t byte;
+        /* Count down only on ASCII. The last read is always in the span. */
+        __asm__ (
+            "1: ld %[b], %a[p]+\n\t"
+            "sbrc %[b], 7\n\t"
+            "rjmp 2f\n\t"
+            "sbiw %A[n], 1\n\t"
+            "brne 1b\n"
+            "2:"
+            : [p] "+&e" (p), [n] "+&w" (left), [b] "=&r" (byte)
+            : : "memory", "cc");
+    }
+#else
+#if UTF8_CONF_NATIVE && UTF8_CONF_WORD_SCAN && defined(__GNUC__)
+    /* Cortex-M0+ needs alignment. memcpy also avoids type-punning. */
+    while (left && ((uintptr_t)p & 3u)) {
+        if (*p & 0x80u) return len - left;
+        ++p;
+        --left;
+    }
+    while (left >= 4) {
+        uint32_t word;
+        __builtin_memcpy(&word, __builtin_assume_aligned(p, 4), 4);
+        if (word & 0x80808080u) break;
+        p += 4;
+        left -= 4;
+    }
+#endif
+    while (left && *p < 0x80u) {
+        ++p;
+        --left;
+    }
+#endif
+    return len - left;
+}
+
 bool utf8_validn(const char *str, uint16_t len)
 {
-    utf8_feed_t d = {0};
-    while (len--)
-        if (utf8_feed_byte(&d, (uint8_t)*str++) == UTF8_RET_CORRUPT)
-            return false;
-    return d.need == 0;
+    while (len) {
+        if (_U8_RD(str) < 0x80u) {
+            uint16_t n = utf8_ascii_prefix(str, len);
+            str += n;
+            len -= n;
+            if (!len) break;
+        }
+        uint8_t width = valid_width(str, len);
+        if (!width) return false;
+        str += width;
+        len -= width;
+    }
+    return true;
 }
 
 /* =========================================================================
@@ -239,17 +299,51 @@ bool utf8_validn(const char *str, uint16_t len)
 
 int utf8_strlen(const char *s)
 {
-    int      n = 0;
-    rune16_t r;
-    uint8_t  adv;
-
-    while (*s) {
-        adv = utf8_torune16(&r, s);
-        if (!adv) break;          /* malformed; stop rather than loop */
-        s += adv;
-        n++;
+    const unsigned char *p = (const unsigned char *)s;
+    unsigned extra = 0;
+    for (;;) {
+        uint8_t b;
+#if UTF8_CONF_NATIVE && defined(CC_ARCH_AVR) && !defined(__AVR_TINY__)
+        __asm__ (
+            "1: ld %[b], %a[p]+\n\t"
+            "tst %[b]\n\t"
+            "breq 2f\n\t"
+            "sbrs %[b], 7\n\t"
+            "rjmp 1b\n"
+            "2:"
+            : [p] "+&e" (p), [b] "=&r" (b) : : "memory", "cc");
+#elif UTF8_CONF_NATIVE && defined(CC_ARCH_RP2) && defined(__thumb__) && defined(__GNUC__)
+        /* Signed loads stop on either zero or a high bit. Use a single
+         * byte load even at the last address of a readable region. */
+        int byte;
+        __asm__ (
+            ".syntax unified\n\t"
+            "1: ldrsb %[v], [%[p], %[zero]]\n\t"
+            "adds %[p], #1\n\t"
+            "cmp %[v], #0\n\t"
+            "bgt 1b"
+            : [p] "+&l" (p), [v] "=&l" (byte) : [zero] "l" (0) : "memory", "cc");
+        b = (uint8_t)byte;
+#else
+        do { b = *p++; } while ((int8_t)b > 0);
+#endif
+        if (!b) return (int)((uintptr_t)p - (uintptr_t)s - 1u - extra);
+        /* Both decoders consume a complete sequence even if its scalar
+         * is illegal. On a broken sequence consume only its lead byte.
+         * Short-circuit at the first missing continuation (including NUL). */
+        if (b < 0xc0u || b >= 0xf8u || (p[0] & 0xc0u) != 0x80u) continue;
+        uint8_t skip = 1;
+        if (b >= 0xe0u) {
+            if ((p[1] & 0xc0u) != 0x80u) continue;
+            skip = 2;
+            if (b >= 0xf0u) {
+                if ((p[2] & 0xc0u) != 0x80u) continue;
+                skip = 3;
+            }
+        }
+        p += skip;
+        extra += skip;
     }
-    return n;
 }
 
 /* =========================================================================
@@ -315,11 +409,8 @@ const char *utf8_strchr(const char *s, rune16_t c)
     rune16_t r;
     uint8_t  n;
 
-    /* Special case: find the null terminator */
-    if (c == 0) {
-        while (*s) s++;
-        return s;
-    }
+    /* No continuation can hide an ASCII byte, even on malformed input. */
+    if (c < 0x80u) return strchr(s, (int)c);
 
     while (*s) {
         n = utf8_torune16(&r, s);
@@ -334,14 +425,12 @@ const char *utf8_strchr(const char *s, rune16_t c)
 const char *utf8_strrchr(const char *s, rune16_t c)
 {
     const char *found = (const char *)0;
-    const char *match;
-
-    if (c == 0)
-        return utf8_strchr(s, 0);  /* end of string */
-
-    while ((match = utf8_strchr(s, c)) != (const char *)0) {
-        found = match;
-        s     = match + 1;         /* advance past this match */
+    if (c < 0x80u) return strrchr(s, (int)c);
+    while (*s) {
+        rune16_t r;
+        uint8_t n = utf8_torune16(&r, s);
+        if (r == c) found = s;
+        s += n;
     }
     return found;
 }
@@ -368,11 +457,10 @@ const char *utf8_strstr(const char *haystack, const char *needle)
         return haystack;
 
     /* Walk haystack looking for the first rune of needle. */
-    for (ph = utf8_strchr(haystack, c0);
-         ph;
-         ph = utf8_strchr(ph + n0, c0))
-    {
-        const char *h2 = ph + n0;
+    while ((ph = utf8_strchr(haystack, c0)) != NULL) {
+        /* Different byte widths can decode to the same replacement rune. */
+        haystack = ph + (c0 == UTF8_DECODE_ERROR ? utf8_torune16(&rh, ph) : n0);
+        const char *h2 = haystack;
         const char *n2 = needle + n0;
 
         for (;;) {
@@ -624,17 +712,7 @@ int utf8_rune32nlen(rune32_t *rune, int nlen)
 
 int utf8_strlen32(const char *s)
 {
-    int      n = 0;
-    rune32_t r;
-    uint8_t  adv;
-
-    while (*s) {
-        adv = utf8_torune32(&r, s);
-        if (!adv) break;
-        s += adv;
-        n++;
-    }
-    return n;
+    return utf8_strlen(s);
 }
 
 int utf8_strcmp32(const char *s1, const char *s2)
@@ -687,10 +765,7 @@ const char *utf8_strchr32(const char *s, rune32_t c)
     rune32_t r;
     uint8_t  n;
 
-    if (c == 0u) {
-        while (*s) s++;
-        return s;   /* pointer to null terminator */
-    }
+    if (c < 0x80u) return strchr(s, (int)c);
 
     while (*s) {
         n = utf8_torune32(&r, s);
@@ -705,14 +780,12 @@ const char *utf8_strchr32(const char *s, rune32_t c)
 const char *utf8_strrchr32(const char *s, rune32_t c)
 {
     const char *found = (const char *)0;
-    const char *match;
-
-    if (c == 0u)
-        return utf8_strchr32(s, 0u);
-
-    while ((match = utf8_strchr32(s, c)) != (const char *)0) {
-        found = match;
-        s     = match + 1;
+    if (c < 0x80u) return strrchr(s, (int)c);
+    while (*s) {
+        rune32_t r;
+        uint8_t n = utf8_torune32(&r, s);
+        if (r == c) found = s;
+        s += n;
     }
     return found;
 }
@@ -729,11 +802,9 @@ const char *utf8_strstr32(const char *haystack, const char *needle)
     if (n0 == 0u)
         return haystack;   /* empty needle */
 
-    for (ph = utf8_strchr32(haystack, c0);
-         ph;
-         ph = utf8_strchr32(ph + n0, c0))
-    {
-        const char *h2 = ph + n0;
+    while ((ph = utf8_strchr32(haystack, c0)) != NULL) {
+        haystack = ph + (c0 == UTF8_DECODE_ERROR32 ? utf8_torune32(&rh, ph) : n0);
+        const char *h2 = haystack;
         const char *n2 = needle + n0;
 
         for (;;) {

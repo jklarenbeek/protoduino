@@ -3,6 +3,7 @@
 // in protosim: type commands at a shell, send files with XMODEM-CRC.
 //
 //   node tools/talk.mjs --port /dev/ttyUSB0 [--baud 115200] <step> ...
+//   node tools/talk.mjs --port tcp://127.0.0.1:4000 ps mods
 //   node tools/talk.mjs --sim "<protosim> <firmware> [options]" <step> ...
 //
 // The steps are carried out in order and the conversation is printed:
@@ -20,6 +21,7 @@
 //   node tools/talk.mjs --port /dev/ttyUSB0 ps "get 0" send:upper-slot0.elf mods
 //
 // --prompt <text> names the prompt, which starts a line (default "> ");
+// --sim-log <file> captures simulator output, including breakpoint dumps.
 // --timeout <seconds> is how
 // long a step may take (default 30). The exit status is 0 when every step
 // worked. Uses stty to set up a port: Linux and macOS.
@@ -38,18 +40,19 @@ function fail(message) {
 // ---- arguments ------------------------------------------------------------
 
 const args = process.argv.slice(2);
-let port = null, sim = null, baud = 115200, prompt = '> ', timeout = 30;
+let port = null, sim = null, simLog = null, baud = 115200, prompt = '> ', timeout = 30;
 const steps = [];
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--port') port = args[++i];
   else if (args[i] === '--sim') sim = args[++i];
+  else if (args[i] === '--sim-log') simLog = args[++i];
   else if (args[i] === '--baud') baud = Number(args[++i]);
   else if (args[i] === '--prompt') prompt = args[++i];
   else if (args[i] === '--timeout') timeout = Number(args[++i]);
   else steps.push(args[i]);
 }
 if ((!port && !sim) || steps.length === 0) {
-  console.error('usage: talk.mjs (--port <tty> [--baud <n>] | --sim "<protosim> <firmware> [options]") <step> ...\n' +
+  console.error('usage: talk.mjs (--port <tty|tcp://127.0.0.1:port> [--baud <n>] | --sim "<protosim> <firmware> [options]" [--sim-log <file>]) <step> ...\n' +
     '       steps: <text> | wait:<seconds> | send:<file> | refused:<file> | type:<text> | reset | power | expect:<text>');
   process.exit(2);
 }
@@ -64,7 +67,7 @@ function cleanup() {
 process.on('SIGINT', () => { cleanup(); process.exit(130); });
 
 try {
-  line = await openLine({ port, baud, sim });
+  line = await openLine({ port, baud, sim, simLog });
 } catch (error) {
   fail(error.message);
 }
@@ -93,7 +96,7 @@ async function readUntil(marker, seconds) {
       if (at >= 0) return true;
     }
     const left = end - Date.now();
-    if (left <= 0) return false;
+    if (line.ended || left <= 0) return false;
     await line.arrived(Math.min(left, 50));
   }
 }

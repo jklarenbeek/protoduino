@@ -48,7 +48,7 @@ struct process_event_entry {
  * that runs the code. The names below stand for the fields of this core. */
 struct process_core {
   struct process_event_entry events_[PROCESS_CONF_EVENT_QUEUE_SIZE];
-  process_num_events_t       event_head_;
+  volatile process_num_events_t event_head_;
   process_num_events_t       event_tail_;
   struct process            *process_list_;
   volatile uint8_t           poll_requested_;
@@ -70,9 +70,9 @@ struct process *process_current_core[PROCESS_CONF_CORES];
 /* From one core to another: a ring with one writer, the sending core, and
  * one reader, the receiving one, so that neither needs a lock. The sender
  * keeps interrupts off while it writes (an interrupt handler may send too);
- * the receiver empties it in process_run(). An entry with no event is a
- * poll. A poll that finds the ring full is counted in `lost`; the receiver
- * then polls all of its processes, so that no wake is lost. */
+ * the receiver takes a batch in process_run(). A poll that finds the
+ * ring full increments `lost`. A changed count makes the receiver
+ * poll all its processes. */
 struct process_mail {
   struct process  *dest;
   process_event_t  ev;
@@ -88,7 +88,7 @@ static struct {
 } process_mailbox[PROCESS_CONF_CORES][PROCESS_CONF_CORES]; /* [from][to] */
 #else
 static struct process_event_entry events[PROCESS_CONF_EVENT_QUEUE_SIZE];
-static process_num_events_t event_head = 0; /* next write position */
+static volatile process_num_events_t event_head = 0; /* next write position */
 static process_num_events_t event_tail = 0; /* next read  position */
 
 /* Process list – sorted by prio; lower numeric = higher priority ---- */
@@ -122,33 +122,16 @@ static int enqueue_event_nolock(struct process    *dest,
                                  process_event_t   ev,
                                  process_data_t    data)
 {
+  process_num_events_t head = event_head;
   process_num_events_t next =
-      (process_num_events_t)((event_head + 1u) % PROCESS_CONF_EVENT_QUEUE_SIZE);
+      (process_num_events_t)((head + 1u) % PROCESS_CONF_EVENT_QUEUE_SIZE);
   if (next == event_tail)
     return 0; /* full */
 
-  events[event_head].dest = dest;
-  events[event_head].ev   = ev;
-  events[event_head].data = data;
+  events[head].dest = dest;
+  events[head].ev   = ev;
+  events[head].data = data;
   event_head = next;
-  return 1;
-}
-
-/**
- * Dequeue one event into *out.  Returns 1 on success, 0 if empty.
- * Caller MUST execute inside CC_ATOMIC_RESTORE() to be ISR-safe.
- *
- * Reads from events[event_tail] then advances event_tail.
- * Empty condition: event_head == event_tail.
- */
-static int dequeue_event_nolock(struct process_event_entry *out)
-{
-  if (event_head == event_tail)
-    return 0; /* empty */
-
-  *out       = events[event_tail];
-  event_tail = (process_num_events_t)
-               ((event_tail + 1u) % PROCESS_CONF_EVENT_QUEUE_SIZE);
   return 1;
 }
 
@@ -208,12 +191,17 @@ static void process_mail_receive(void)
   for (uint8_t from = 0; from < PROCESS_CONF_CORES; from++) {
     if (from == to)
       continue;
-    while (process_mailbox[from][to].tail != process_mailbox[from][to].head) {
+    /* New mail can wait for the next turn. A busy sender must not keep
+     * the scheduler in this loop indefinitely. */
+    uint8_t head = process_mailbox[from][to].head;
+    while (process_mailbox[from][to].tail != head) {
       uint8_t tail = process_mailbox[from][to].tail;
       CC_MEMORY_BARRIER(); /* the index before the entry it shows */
       struct process_mail m = process_mailbox[from][to].slot[tail];
       if (m.op == PROCESS_MAIL_EVENT) {
-        if (!process_post_here(m.dest, m.ev, m.data))
+        /* Mail sent before shutdown must not block later messages. */
+        if (m.dest->state != PROCESS_STATE_NONE && m.dest->state != PROCESS_STATE_EXITING &&
+            !process_post_here(m.dest, m.ev, m.data))
           break;
       } else if (m.op == PROCESS_MAIL_DESTROY) {
         process_destroy(m.dest);
@@ -311,101 +299,87 @@ static int process_inbox_pop(struct process             *p,
 /* §D  process_unlink  –  remove a process from the scheduler list     */
 /* ================================================================== */
 
-/**
- * Unlinks p from process_list, resets state to NONE, clears next.
- * Called by call_process() when the protothread returns PT_FINALIZED,
- * and by process_destroy() indirectly via PT_FINAL + next call.
- */
+/* A pool slot can be reused as soon as its state becomes NONE. Cancel
+ * old directed events before releasing it. Compact towards the head so
+ * an ISR can still append at the head while the consumer owns the tail.
+ * Private inbox indices are reset by process_start(). */
 static void process_unlink(struct process *p)
 {
-  if (!p)
-    return;
-
-  if (p->state == PROCESS_STATE_NONE) {
-    p->next = NULL;
-    return;
-  }
-
   struct process **q = &process_list;
-  while (*q) {
-    if (*q == p) {
-      *q = p->next;
-      break;
-    }
+  while (*q && *q != p)
     q = &(*q)->next;
-  }
+  if (*q)
+    *q = p->next;
+  p->next = NULL;
 
-  p->state = PROCESS_STATE_NONE;
-  p->next  = NULL;
+  process_num_events_t read = event_head, write = read;
+  while (read != event_tail) {
+    read = (read ? read : PROCESS_CONF_EVENT_QUEUE_SIZE) - 1;
+    if (events[read].dest != p) {
+      write = (write ? write : PROCESS_CONF_EVENT_QUEUE_SIZE) - 1;
+      if (write != read)
+        events[write] = events[read];
+    }
+  }
+  CC_ATOMIC_RESTORE() {
+    event_tail = write;
+    p->state = PROCESS_STATE_NONE;
+  }
+}
+
+/* The owner schedules cleanup with the existing poll bit. Unlike a post,
+ * it cannot fail when the event queue fills. Public polls still ignore
+ * exiting processes. */
+static void request_poll(struct process *p)
+{
+  p->needs_poll = 1;
+  poll_requested = 1;
+  PROCESS_CONF_WAKE();
+}
+
+static void begin_cleanup(struct process *p)
+{
+  p->state = PROCESS_STATE_EXITING;
+  PT_FINAL(&p->pt);
+  request_poll(p);
 }
 
 /* ================================================================== */
 /* §E  call_process  –  dispatch one event to one process              */
 /* ================================================================== */
 
-/**
- * Invoke p's protothread with (ev, data) and handle the full v2
- * lifecycle:
- *
- *   PT_ISRUNNING  – thread yielded/waiting; nothing to do.
- *   PT_FINALIZED  – thread completed its PT_FINALLY block; unlink.
- *   PT_ISEXITING  – thread returned PT_EXITED/PT_ENDED or an error;
- *                   arm PT_FINAL so the next call runs cleanup.
- *
- * The scheduler global process_current is set for the duration of the
- * call so that legacy macros and user code can read it.  It is always
- * cleared before returning.
- */
-static void call_process(struct process  *p,
-                          process_event_t  ev,
-                          process_data_t   data)
+static void call_process(struct process *p, process_event_t ev, process_data_t data)
 {
-  if (!p || p->state == PROCESS_STATE_NONE || p->state == PROCESS_STATE_PAUSED)
-    return;
+  uint8_t cleanup = p->state == PROCESS_STATE_EXITING;
+  if (cleanup)
+    ev = PROCESS_EVENT_EXIT;
+  else
+    p->state = PROCESS_STATE_RUNNING;
 
-  uint8_t was_exiting = (p->state == PROCESS_STATE_EXITING);
-
-  p->state        = PROCESS_STATE_RUNNING;
   process_current = p;
-
-  /*
-   * Call the thread.  pt_process == p (struct process *).
-   * Inside the thread, &pt_process->pt is the protothread state.
-   * §6.7.2.1: casting p to the concrete type is valid because
-   * struct process is always the first member of the concrete struct.
-   */
   ptstate_t ret = p->thread(p, ev, data);
-
   process_current = NULL;
 
-  /* Restore state: if we were already exiting, stay in EXITING so
-   * that PT_FINALLY blocks keep running across multiple scheduler ticks. */
-  p->state = was_exiting ? PROCESS_STATE_EXITING : PROCESS_STATE_CALLED;
-
-  /* Thread yielded or is waiting for the next event – nothing more to do. */
-  if (PT_ISRUNNING(ret))
-    return;
-
-  /* Thread completed its PT_FINALLY block – unlink and free the slot. */
-  if (ret == PT_FINALIZED) {
-    process_unlink(p);
+  if (PT_ISRUNNING(ret)) {
+    if (cleanup)
+      request_poll(p); /* resume at the yield, never restart PT_FINALLY */
+    else if (p->state == PROCESS_STATE_EXITING)
+      begin_cleanup(p); /* self-destruction followed by a yield */
+    else
+      p->state = PROCESS_STATE_CALLED;
     return;
   }
 
-  /* Thread exited (normal or error) – enter the cleanup / finalise phase. */
-  if (PT_ISEXITING(ret)) {
+  if (PT_ISERROR(ret) && process_error_logger)
+    process_error(p, ev, (uint8_t)ret);
+  if (ret != PT_FINALIZED && ev == PROCESS_EVENT_MSG && process_error_logger)
+    process_warn(p, ev, ERR_CLEAN_LEAKED);
+
+  if (ret == PT_FINALIZED || cleanup) {
     p->state = PROCESS_STATE_EXITING;
-
-    /* Log the error before the process slot might be reused. */
-    if (PT_ISERROR(ret) && process_error_logger)
-      process_error(p, ev, (uint8_t)ret);
-
-    /* A leaked PROCESS_EVENT_MSG on exit is always suspicious. */
-    if (ev == PROCESS_EVENT_MSG && process_error_logger)
-      process_warn(p, ev, ERR_CLEAN_LEAKED);
-
-    /* Arm the finalise state: next invocation will run PT_FINALLY. */
-    PT_FINAL(&p->pt);
+    process_unlink(p);
+  } else {
+    begin_cleanup(p);
   }
 }
 
@@ -413,89 +387,61 @@ static void call_process(struct process  *p,
 /* §F  do_poll / do_event  –  scheduler tick helpers                   */
 /* ================================================================== */
 
-/**
- * Service all pending poll requests.
- * Returns the number of polls dispatched (0 if poll_requested was clear).
- *
- * Polls are serviced in priority order (process_list is sorted).
- * poll_requested is cleared after the sweep so that an ISR can set it
- * again during the sweep without being lost.
- */
-static int do_poll(void)
+/* Only the current callback can unlink itself. Destruction of another
+ * process schedules its cleanup. Keep the successor across each call. */
+static void do_poll(void)
 {
   if (!poll_requested)
-    return 0;
-
-  /* Clear before the sweep so a new poll set during dispatch isn't lost. */
+    return;
   poll_requested = 0;
-
-  int any = 0;
-  for (struct process *pp = process_list; pp != NULL; pp = pp->next) {
-    /* a paused process keeps its poll until it is resumed */
+  struct process *next;
+  for (struct process *pp = process_list; pp; pp = next) {
+    next = pp->next;
     if (pp->needs_poll && pp->state != PROCESS_STATE_PAUSED) {
       pp->needs_poll = 0;
       call_process(pp, PROCESS_EVENT_POLL, NULL);
-      any++;
     }
   }
-  return any;
 }
 
-/**
- * Dequeue and dispatch exactly one event.
- * Returns 1 if an event was processed, 0 if the queue was empty.
- *
- * Dispatch order:
- *   1. Per-process inbox (low-latency directed path, if enabled).
- *   2. Global ring-buffer (broadcast or directed).
- */
-static int do_event(void)
+/* Only the poll pass advances cleanup, at most once per turn. */
+static void deliver(struct process *p, const struct process_event_entry *e)
+{
+  if (p->state == PROCESS_STATE_CALLED || p->state == PROCESS_STATE_INIT)
+    call_process(p, e->ev, e->data);
+}
+
+static void do_event(void)
 {
   struct process_event_entry e;
-
-  /* ── 1. Per-process inbox (if enabled) ────────────────────────── */
 #if PROCESS_CONF_EVENT_INBOX
-  for (struct process *pp = process_list; pp != NULL; pp = pp->next) {
-    if (pp->inbox_head != pp->inbox_tail) {
-      if (process_inbox_pop(pp, &e)) {
-        call_process(pp, e.ev, e.data);
-        return 1;
-      }
+  for (struct process *pp = process_list; pp; pp = pp->next) {
+    if (process_inbox_pop(pp, &e)) {
+      deliver(pp, &e);
+      return;
     }
   }
 #endif
 
-  /* ── 2. Global ring-buffer ──────────────────────────────────────── */
-  /* Dequeue atomically to remain ISR-safe. */
+  /* Only this core's scheduler consumes entries. A producer can add
+   * work after the empty check but cannot take the entry we saw. */
+  if (event_head == event_tail)
+    return;
   CC_ATOMIC_RESTORE() {
-    if (!dequeue_event_nolock(&e)) {
-      e.dest = NULL;
-      e.ev   = PROCESS_EVENT_NONE;
-      e.data = NULL;
-    }
+    e = events[event_tail];
+    event_tail = (process_num_events_t)((event_tail + 1u) % PROCESS_CONF_EVENT_QUEUE_SIZE);
   }
-
   if (e.ev == PROCESS_EVENT_NONE)
-    return 0;
-
-  if (e.dest == NULL) {
-    /* Broadcast: deliver to every active process. */
-    int any = 0;
-    for (struct process *pp = process_list; pp != NULL; pp = pp->next) {
-      if (pp->state != PROCESS_STATE_NONE) {
-        call_process(pp, e.ev, e.data);
-        any++;
-      }
+    return;
+  if (e.dest) {
+    deliver(e.dest, &e);
+  } else {
+    struct process *next;
+    for (struct process *pp = process_list; pp; pp = next) {
+      next = pp->next;
+      deliver(pp, &e);
     }
-    return any > 0 ? 1 : 0;
   }
-
-  /* Directed: deliver only to the named process (if still active). */
-  if (e.dest->state != PROCESS_STATE_NONE) {
-    call_process(e.dest, e.ev, e.data);
-    return 1;
-  }
-  return 0;
 }
 
 /* ================================================================== */
@@ -562,7 +508,7 @@ struct process *process_new(const process_type_t *type, void *storage)
 
   /* Full zero-init of the concrete struct.  Valid for all field types
    * (lc, child struct pt members, user data). */
-  uint8_t sz = pgm_read_byte(&type->size);
+  process_size_t sz = process_instance_size(type);
   memset(storage, 0, sz);
 
   /* Wire scheduler metadata from the PROGMEM descriptor. */
@@ -603,8 +549,12 @@ void process_destroy(struct process *p)
   }
 #endif
 
-  p->state = PROCESS_STATE_EXITING;
-  PT_FINAL(&p->pt); /* arm PT_FINALLY – runs on next scheduler tick */
+  /* A yield in the running thread still writes its continuation. Wait
+   * for the return before installing the finalisation continuation. */
+  if (p->state == PROCESS_STATE_RUNNING)
+    p->state = PROCESS_STATE_EXITING;
+  else
+    begin_cleanup(p);
 }
 
 /* ── process_run ──────────────────────────────────────────────────── */
@@ -614,9 +564,8 @@ void process_run(void)
 #if PROCESS_CONF_CORES > 1
   process_mail_receive();
 #endif
-  /* Polls take priority over queued events to keep latency bounded. */
-  if (do_poll())
-    return;
+  /* A self-polling process or a yielding cleanup cannot block events. */
+  do_poll();
   do_event();
 }
 
@@ -647,9 +596,7 @@ void process_poll(struct process *p)
       || p->state == PROCESS_STATE_EXITING)
     return;
 
-  p->needs_poll  = 1;
-  poll_requested = 1;
-  PROCESS_CONF_WAKE();
+  request_poll(p);
 }
 
 /* ── process_post ─────────────────────────────────────────────────── */
@@ -673,6 +620,8 @@ int process_post(struct process *p, process_event_t ev, process_data_t data)
   int ok = 0;
 
   CC_ATOMIC_RESTORE() {
+    if (p && (p->state == PROCESS_STATE_NONE || p->state == PROCESS_STATE_EXITING))
+      return 0;
 #if PROCESS_CONF_EVENT_INBOX
     if (p != NULL) {
       /* Try the fast per-process inbox first; overflow to global queue. */
@@ -931,6 +880,11 @@ int process_connect_pipe(struct process *writer, ipc_pipe_t *pipe)
 
 int process_is_idle(void)
 {
+#if PROCESS_CONF_EVENT_INBOX
+  for (struct process *p = process_list; p; p = p->next)
+    if (p->inbox_head != p->inbox_tail)
+      return 0;
+#endif
 #if PROCESS_CONF_CORES > 1
   return !poll_requested && event_head == event_tail && !process_mail_waiting();
 #else

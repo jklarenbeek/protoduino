@@ -28,6 +28,20 @@
 #include "rune16.h"
 #include "rune32.h"   /* rune32_t, RUNE32_DECODE_ERROR, rune32_isemoji, … */
 
+/* Set to 0 for byte-at-a-time portable C, including on AVR and RP2. */
+#ifndef UTF8_CONF_NATIVE
+#define UTF8_CONF_NATIVE 1
+#endif
+
+/* Aligned 32-bit loads for bounded memory, independently selectable. */
+#ifndef UTF8_CONF_WORD_SCAN
+#if defined(CC_ARCH_RP2)
+#define UTF8_CONF_WORD_SCAN 1
+#else
+#define UTF8_CONF_WORD_SCAN 0
+#endif
+#endif
+
 /* -------------------------------------------------------------------------
  * Sentinel / status values
  * ---------------------------------------------------------------------- */
@@ -35,7 +49,7 @@
 /** Rune16 error sentinel: U+FFFD replacement character. */
 #define UTF8_DECODE_ERROR    ((rune16_t)0xFFFDu)
 
-/** Rune32 error sentinel: mirrors U+FFFD but in 32-bit space. */
+/** The rune32 error sentinel is outside Unicode and distinct from U+FFFD. */
 #define UTF8_DECODE_ERROR32  RUNE32_DECODE_ERROR
 
 #define UTF8_RET_SUCCESS    0
@@ -53,8 +67,9 @@
  * The function is intentionally stateless and allocation-free: it reads
  * at most 4 bytes from `str` and writes one rune16_t.
  *
- * Encoding errors advance by 1 byte and set *rune = UTF8_DECODE_ERROR.
- * End-of-string (str[0] == 0) returns 0 without writing *rune.
+ * Broken byte sequences advance by 1. Complete but illegal encodings
+ * consume their full width. Both set *rune = UTF8_DECODE_ERROR.
+ * End-of-string (str[0] == 0) returns 0.
  * 4-byte sequences (emoji, SMP) return 4 and set *rune = UTF8_DECODE_ERROR
  * because rune16_t cannot represent code-points above U+FFFF.
  *
@@ -110,6 +125,12 @@ CC_EXTERN int utf8_rune16nlen(rune16_t *rune, int nlen);
  * @return true if every byte sequence is a legal UTF-8 encoding.
  */
 CC_EXTERN bool utf8_valid(const char *str);
+
+/**
+ * Count leading ASCII bytes in a RAM span. Includes embedded NULs and
+ * stops before the first byte with bit 7 set. Never reads past len.
+ */
+CC_EXTERN uint16_t utf8_ascii_prefix(const char *str, uint16_t len);
 
 /**
  * @brief Validate exactly len bytes, including any embedded U+0000.
@@ -305,8 +326,9 @@ CC_EXTERN bool utf8_tolower(char *dst, uint16_t size, const char *src);
  * represent.  Behaviour for 1-3 byte sequences is identical to
  * utf8_torune16().
  *
- * On encoding errors the function advances by 1 byte and sets
- * *rune = RUNE32_DECODE_ERROR.  Surrogate code-points (U+D800–U+DFFF)
+ * Broken byte sequences advance by 1. Complete but illegal encodings
+ * consume their full width. Both set *rune = RUNE32_DECODE_ERROR.
+ * Surrogate code-points (U+D800–U+DFFF)
  * and values above U+10FFFF are treated as errors.
  *
  * @param rune  Output: decoded 32-bit Unicode code-point.

@@ -78,8 +78,10 @@ in the sketch, before the header: a module is compiled as part of the sketch.
 4. Nothing is kept in a local variable across a wait. In a sketch, which is
    C++, a local with an initial value may not even stand before a wait in the
    same block: keep such code in a plain function.
-5. It ends with a `PT_FINALLY` block. That is what runs when the process is
-   ended, and without it the thread has no end to go to.
+5. Release resources in `PT_FINALLY` before `PROCESS_END()`. The scheduler
+   resumes a yielding cleanup automatically. Keep it short and let it
+   finish before reusing the slot. A module with nothing to release can
+   end with just `PROCESS_END()`.
 
 `examples/4-modules/33-your-own-module` is a module written by these rules.
 
@@ -182,14 +184,25 @@ void setup(void)
 - A module only runs on the kernel build it was linked against. The identity of
   a build is a CRC-16 of its image; a module for another build is refused while
   it arrives.
-- `MODULE_CONF_RAM_SIZE` (48 bytes) is the RAM a slot offers for the process
-  struct of its module.
+- `MODULE_CONF_RAM_SIZE` defaults to 48 bytes per process. The kernel reserves
+  that much RAM for each slot, including empty ones. `tools/module.mjs` reads
+  the linked process size from the module descriptor and reports flash and
+  RAM against the selected kernel. A process one byte over budget fails
+  the build and leaves the previous ELF intact. `tools/port.mjs` checks the
+  image again before writing the first page. The kernel still checks the
+  descriptor on the chip.
 - With the shell, the slots come first in `mods`, so the number of a slot there
   is the number of the slot. `get 0` hands the line to the loader: send the
   file with XMODEM-CRC, and the shell is back when the loader has ended.
 
 Without a shell, `loader_start(slot, &serial_process0_proc.base)` starts a load
 and `module_start(slot)` starts a module.
+
+The slot budget covers the process struct, including its application fields.
+Allow extra space for calls and interrupts. Run `bash tools/test_loader_memory.sh`
+to check the exact slot boundary and observe stack use during two transfers.
+The [campaign measurements](optimization-campaign.md#heap-gap-and-module-budgets)
+include both the ATtiny85 port and the ATmega loaders.
 
 ### What a kernel offers to its modules
 
@@ -381,6 +394,21 @@ ok
 | level 3 | 4,461 | 299 |
 | level 4 | 5,151 | 301 |
 
+These earlier figures depend on compiler version. With avr-gcc 15.3,
+the updated ATtiny85 `50-port` handles one byte at a time and keeps slot
+management out of the parser. The sketch occupies 5,076 bytes of flash and
+298 bytes of static RAM. The build script counts initialized data in both
+places and excludes fuses and EEPROM.
+`tools/build_sketch.sh` selects `-mcall-prologues` for that sketch and
+part. It moves `__data_load_end` from `0x1422` to `0x13d4`, leaving
+300 bytes before slot 0 at `0x1500`.
+Use `AVR_CALL_PROLOGUES=1` or `0` to compare link results on another
+sketch. This option can increase flash use on smaller sketches. For an
+external AVR toolchain, pass the flag at compile and link time, check
+the layout with `tools/module.mjs` and rebuild modules for that kernel.
+An independent `AVR_RELAX=1` switch enables shorter calls and jumps
+where they fit. See the [linker measurements](optimization-campaign.md#avr-linker-relaxation).
+
 The slots and the module support take about 600 bytes of flash and 98 of RAM
 at every level; loading adds 690 bytes to level 3.
 
@@ -516,11 +544,16 @@ else.
 |------|-----|
 | `module.mjs <kernel.elf> <module> <slot>` | Builds a loadable module for one kernel build and one slot. `<module>` is the name of a header of `src/mod/`, a header of your own, or a `.c` file that ends with `MODULE(name);`. It reads the slots, the part and the clock from the kernel file. Needs avr-gcc. |
 | `port.mjs <sketch.elf> --port <tty> <command> ...` | The shell on the PC for a part that runs a port: the commands of the shell, `settings`, `set`, the views of the sketch, `read`, `poke`, `eeprom`. `--sim` as for `talk.mjs`. |
-| `talk.mjs --port <tty> <step> ...` | Talks to a system over its serial line: types commands, waits for the prompt, sends files with XMODEM-CRC (`send:<file>`), checks answers (`expect:<text>`). `--sim "<protosim> <file.elf> -m <mcu>"` talks to a simulated part instead. Linux and macOS. |
+| `talk.mjs --port <tty> <step> ...` | Types commands, waits for prompts, sends files with XMODEM-CRC (`send:<file>`) and checks replies (`expect:<text>`). On Linux and macOS, `--sim "<protosim> <file.elf> -m <mcu>"` also launches the simulator. |
 | `build_sketch.sh <mcu> <f_cpu> <sketch.ino>` | Builds a sketch with avr-gcc alone, for the simulator and for parts no Arduino core is at hand for. |
 | `test_tui.sh` | Builds `22-tui-render` as it is and redrawing everything every frame, for the ATmega328P and the ATmega2560, runs both in protosim and compares every screen cell for cell; then runs `25-tui-robust`. |
 | `vt-compare.mjs <rows> <cols> <out.txt> [<reference.txt>]` | Replays terminal output on a small VT screen: bytes per frame, the screen at each marker, and whether it matches a reference. |
 | `test_systems.sh` | Builds and runs the systems of `examples/5-systems` and `examples/6-attiny` in protosim and checks each conversation. |
+
+Both `talk.mjs` and `port.mjs` also accept `--port tcp://127.0.0.1:4000`
+for an existing local raw TCP bridge. Use the actual port from the
+simulator. Only the `--sim` PTY can send reset and power signals. See the
+[Windows UART example](rp2.md#windows-uart) for a shell session.
 
 A whole session, on a board with the protoduino bootloader:
 

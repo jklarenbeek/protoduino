@@ -32,19 +32,36 @@ PICO_SDK_PATH=~/pico-sdk bash tools/test_rp2.sh                    # the tests
 `WARN=1` builds the library with `-Wall -Wextra -Wcast-align` and shows its
 warnings.
 
+## Memory diagnostics
+
+Include [`<sys/mem.h>`](../src/sys/mem.h) and store `free_mem()` in an
+`int32_t`. With the Pico SDK newlib interface it gives the unused span in
+bytes from the current heap break to the linker symbol `__StackLimit`.
+The default link puts the two stacks in separate scratch banks. A local
+variable on either stack would give the wrong upper bound.
+
+Call from the foreground while neither core nor interrupts can allocate.
+Newlib's `_sbrk(0)` can write back its current break. Check for
+`FREE_MEM_UNAVAILABLE` (−1) before converting the result to an unsigned
+value. That covers builds without the SDK newlib interface and invalid
+breaks. Zero means the gap is exhausted. The result excludes reusable
+blocks below the break and says nothing about either stack's high-water
+mark. See the [measurements](optimization-campaign.md#heap-gap-and-module-budgets).
+
 ## What runs where
 
 | Part | RP2040 | RP2350 | How |
 |---|---|---|---|
-| Protothreads, scheduler, events, errors | tested | builds | portable |
-| IPC: messages, pipes, pools | tested | builds | portable; `CC_ATOMIC_RESTORE()` saves PRIMASK and restores it when the block is left, a `return` too |
+| Protothreads, scheduler, events, errors | tested | single-core scheduler tested | portable |
+| `free_mem()` with Pico SDK newlib | tested | tested with polled UART | single-core snapshot while allocation is idle |
+| IPC: messages, pipes, pools | tested | pipe transfers tested | portable; `CC_ATOMIC_RESTORE()` saves PRIMASK and restores it when the block is left, a `return` too |
 | Timers, the tick (`TICK_SOURCE_CLOCK`) | tested | builds | the 1 MHz timer (`time_us_32()`) |
 | Idle: `PROCESS_SLEEP_WAIT` | tested: the shell is asleep 99.7% | builds | WFE until an interrupt, an event or an alarm at the next tick; `process_poll()` and `process_post()` send an event (SEV), which is latched |
 | Idle: `PROCESS_SLEEP_DEEP` | not ported | not ported | dormant needs the clocks set up again after the wake, and cannot be tested in protosim: the build stops with an error |
 | `TICK_SOURCE_WATCHDOG` | not ported | not ported | an AVR's watchdog interrupt: the build stops with an error |
 | UART 0 and 1, `sys/serial`, the serial process | tested: receive, receive timeout, and the transmit FIFO refilled in the interrupt (protosim sends at the baud rate through a FIFO of 32 bytes) | builds | the PL011 with its interrupts; `tx_enable_int()` fills the FIFO, the transmit interrupt refills it; `flush()` only enables it |
 | utf8, mcurses, ANSI parser, TUI | tested | builds | portable; `PROGMEM` and `pgm_read_*` are plain reads (`cc.h`) |
-| Shell, monitor | tested over the pseudo terminal | builds | portable |
+| Shell, monitor | tested over the pseudo terminal | shell prompt only | portable |
 | Modules ticker, upper, smooth, limit, curve | tested | builds | portable |
 | blink | tested | builds | a GPIO, GP25 by default (`BLINK_CONF_GPIO`) |
 | sense, vcc | tested with `--adc` | builds | the ADC: inputs 0 to 3 on GP26 to GP29, 4 the temperature sensor; the supply is VSYS / 3 on GP29 of a Pico board |
@@ -57,10 +74,40 @@ warnings.
 | Examples 41, 42, 50 to 53 | | | ATtiny and the flash loader |
 | Examples 09, 13 | | | Arduino IDE only, on any target (`usleep`, `Stream`) |
 
-**The RP2350** is built by `tools/test_rp2.sh` (the shell, the TUI, and both
-multicore examples) but not run: protosim's Bramble
-target runs the Pico SDK on its Cortex-M33 only as far as the UART, and not
-its timer alarms (finding BR16 in protosim's report).
+**The RP2350** remains experimental. `tools/test_rp2.sh` builds the shell,
+TUI and both multicore examples for this target. `bash tools/test_utf8.sh rp2`
+also runs the text fixtures on the Cortex-M33. Use a Protosim build with
+the Thumb return and paired-store fixes. `bash tools/test_process_lifecycle.sh rp2`
+checks the single-core scheduler and [pipe transfers](optimization-campaign.md#pipe-and-port-measurements)
+on both chips. The RP2350 passes those checks on Linux and Windows under
+Wine. On both hosts `40-shell` prints its prompt but does not answer `ps`.
+Use the RP2040 for interactive shell tests.
+Timer alarms, GPIO outputs and core 1 remain open (finding BR16 in
+Protosim's report).
+
+## Windows UART
+
+The [Windows build of Protosim](https://github.com/jklarenbeek/protosim/blob/main/WINDOWS.md)
+can run the same Pico SDK ELF file. Run `--help` and check for Bramble.
+From the Protoduino directory, start the simulator with the RP2040 shell
+built above. The example assumes sibling checkouts.
+
+```powershell
+..\protosim\bin\protosim.exe tools\out\40-shell-rp2040.elf --wait-tcp
+```
+
+In another terminal, substitute the printed port if 4000 is busy.
+
+```powershell
+node tools\talk.mjs --port tcp://127.0.0.1:4000 ps mods "run 2" "join upper serial:0" "write upper hello" expect:HELLO
+```
+
+The connection uses raw TCP on loopback. `--wait-tcp` holds the first
+instruction until the terminal connects. Stop the simulator with Ctrl+C.
+The host tools can also connect from Linux to a Windows build under Wine.
+The `--sim` option launches a Unix PTY and still requires Linux or macOS.
+For headless tests use `--uart0-in-file` and `--uart0-out` on Protosim
+directly. These options bypass the interactive listener.
 
 ## Both cores
 
@@ -77,17 +124,20 @@ void loop1(void)  { process_loop(); }
 
 - **A process belongs to the core that starts it**, and only that core runs
   it and writes its state.
-- **`process_post()` and `process_poll()`** for a process of the other core
-  go through a mailbox: a ring with one writer (the sending core, interrupts
-  off while it writes) and one reader (the receiving core, in
-  `process_run()`), so neither needs a lock; an SEV wakes the other core
-  from its WFE. An event waits in the mailbox while the queue of its core is
-  full; a poll that finds the mailbox full is counted, and the receiving
-  core then polls all of its processes, so that no wake is lost.
-  `PROCESS_CONF_MAILBOX_SIZE` is 16.
-- **`process_destroy()`, `process_pause()` and `process_resume()`** of a
-  process of the other core go through the mailbox too: the shell on core 0
-  stops and kills modules on core 1.
+- **`process_post()` and `process_poll()`** for the other core go through
+  a ring with one writer and one reader. The sender disables interrupts
+  during the write and uses SEV to wake a core waiting in WFE. Each
+  `process_run()` reads up to the head it saw on entry, so a busy sender
+  cannot hold up local polls and events indefinitely. An event for a
+  live process waits if its local queue is full. A poll that encounters a
+  full mailbox increments a counter that requests a poll of all processes.
+  The default `PROCESS_CONF_MAILBOX_SIZE` of 16 provides 15 usable slots.
+- **`process_destroy()`, `process_pause()` and `process_resume()`** also
+  use this mailbox. Once the owner accepts a destroy request, it schedules
+  [cleanup](scheduler.md#65-process_destroy) locally, even with no tick.
+  A full mailbox can drop a remote destroy request and the caller receives
+  no acknowledgement. Coordinate with senders and wait for the owner to
+  finish cleanup and drain outstanding requests before reusing storage.
 - **A broadcast** (`process_post(NULL, ...)`) reaches the processes of the
   core that posts it: each core has its own tick.
 - **`process_next()`, `process_lookup()` and `process_reader()`** see the

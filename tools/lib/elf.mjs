@@ -43,6 +43,26 @@ export function avrImage(elf) {
   return { flash, base: text.addr };
 }
 
+// Check the linked image before saving it or programming the first page.
+// AVR module_t ABI 2 (sys/module.h) has a six-byte header followed by
+// a 16-bit process_type_t pointer. Its size byte follows two pointers,
+// even when process names are disabled. The target checks it again.
+export function checkAvrModule(bytes, name, address, kernelId, slotSize, ramSize) {
+  if (bytes.length > slotSize)
+    throw new Error(`${name} takes ${bytes.length} bytes of flash, a slot of this kernel holds ${slotSize}`);
+  if (bytes.length < 8 || bytes.readUInt16LE(0) !== 0x4d70 || bytes[2] !== 2)
+    throw new Error(`${name} needs a MODULE descriptor with ABI 2`);
+  if (bytes.readUInt16LE(4) !== kernelId)
+    throw new Error(`${name} is linked against another build of this sketch: rebuild it for this kernel`);
+  const type = bytes.readUInt16LE(6) - address;
+  if (type < 8 || type + 7 > bytes.length)
+    throw new Error(`${name} has no process type in its slot`);
+  const ram = bytes[type + 4];
+  if (ram > ramSize)
+    throw new Error(`${name} needs ${ram} bytes of RAM, a slot of this kernel holds ${ramSize}`);
+  return ram;
+}
+
 // CRC-16 as XMODEM and the kernel identity use it.
 export function crc16(data) {
   let crc = 0;

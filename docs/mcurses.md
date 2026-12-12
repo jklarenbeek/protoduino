@@ -166,9 +166,18 @@ void setup(void) {
 }
 ```
 
-A complete, runnable two-process demo (status dashboard + line-editor input)
-lives in
-[`examples/21-process-mcurses`](../examples/7-text-ui/21-process-mcurses/21-process-mcurses.ino).
+In [`21-process-mcurses`](../examples/7-text-ui/21-process-mcurses/21-process-mcurses.ino),
+type `sram` and press Enter to see the current [heap gap](optimization-campaign.md#heap-gap-and-module-budgets).
+The dashboard prints `n/a` when the heap has no supported measurement.
+The sketch defers the input poll in the example above until there is room
+to echo a key. It lends the command buffer to the dashboard until the reply
+is queued. This lets two processes use one screen without a line copy.
+
+The TX ring holds 95 bytes. Each 80-column separator takes 240 UTF-8 bytes,
+so the dashboard writes 20 whole characters at a time and yields until the
+pipe drains. The RX ring holds up to 31 bytes during a redraw. Wait for the
+prompt before pasting longer input. `RxErrors` counts dropped input and
+UART errors up to 255.
 
 ---
 
