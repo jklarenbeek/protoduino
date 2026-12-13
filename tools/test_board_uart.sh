@@ -28,15 +28,16 @@ board() {
             --uart0-out "$stem.bin" > "$stem.log" 2>&1 || { tail "$stem.log"; exit 1; }
         node tools/vt-compare.mjs 12 40 "$stem.bin" ${first:+"$first"} \
             --frames ABC --budget A=800 --budget B=0 --budget C=15
-        python3 tools/board_uart.py "$stem.bin" --baud "$speed" --peer "$peer"
+        python3 tools/board_uart.py "$stem.bin" --chip "$chip" --baud "$speed" --peer "$peer"
         first=${first:-$stem.bin}
     done
 }
 for target in "${@:-avr}"; do
     case "$target" in
+        host) python3 -B tools/tests/test_board_uart.py ;;
         avr|atmega2560) board atmega2560 ;;
         rp2) board rp2040; board rp2350 ;;
         rp2040|rp2350) board "$target" ;;
-        *) echo "Use avr, rp2, atmega2560, rp2040 or rp2350" >&2; exit 2 ;;
+        *) echo "Use host, avr, rp2, atmega2560, rp2040 or rp2350" >&2; exit 2 ;;
     esac
 done

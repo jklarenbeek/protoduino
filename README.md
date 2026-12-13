@@ -148,6 +148,7 @@ Most examples in this repository include a `.ino` file. These folders also defin
 |------|-------------|
 | [**Scheduler**](./docs/scheduler.md) | Kernel architecture, priority, and lifecycle. |
 | [**Optimization campaign**](./docs/optimization-campaign.md) | AVR and RP2 measurements, regression tests and open work orders. |
+| [**Board verification**](./docs/board-verification.md) | Build test images and compare UART, I²C and SPI recordings with the expected bytes and timing. |
 | [**Library campaign**](./docs/library-campaign.md) | Reusable drivers, process adapters, examples and measured costs. |
 | [**Fixed-point PI control**](./docs/pi.md) | Gains, sampling intervals, output limits and a cooling example with a replayable trace. |
 | [**Memory diagnostics**](./docs/optimization-campaign.md#heap-gap-and-module-budgets) | How to read `free_mem()`, sketch sizes and module stack measurements. |

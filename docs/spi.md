@@ -154,6 +154,11 @@ without assuming a wire and enables internal RP2 loopback in Protosim
 v1.0.8 or later. A board capture is still needed for physical timing,
 cancellation during an active byte and the first reply after recovery.
 
+The [03c board probe](board-verification.md#03c-spi) uses the same
+pin map for native and GPIO drivers. It queues the next client before
+cancelling the first. Record all five signals to check the number of
+edges before cancellation and decode the first reply independently.
+
 ## Supply a controller
 
 The callback receives `(context, device, op, out, in)`. Keep each call

@@ -1,0 +1,33 @@
+name: Board probe host checks
+
+on:
+  push:
+    paths:
+      - .github/workflows/board-probes.yml
+      - src/lib/bus/**
+      - tools/board_*.py
+      - tools/test_board_*.sh
+      - tools/tests/board_*
+      - tools/tests/test_board_*
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  probes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Validate capture matching and reject damaged traces
+        run: |
+          bash tools/test_board_uart.sh host
+          bash tools/test_board_bus.sh host
+      - name: Check both recovery options and the shared queues
+        run: |
+          bash tools/test_bus_pins.sh host
+          bash tools/test_i2c.sh host
+          bash tools/test_spi.sh host

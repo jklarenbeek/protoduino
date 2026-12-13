@@ -4,6 +4,9 @@
 #include <sys/process/serial.h>
 #include <lib/tui/tui.h>
 #include <lib/text/utf8.h>
+#if defined(CC_ARCH_RP2)
+#include <hardware/clocks.h>
+#endif
 
 #ifndef BOARD_BAUD
 #define BOARD_BAUD 9600
@@ -121,19 +124,34 @@ void setup()
   mcurses_init(&term, tx, NULL, 12, 40);
   tui_init(&ui, 12, 40);
   bool ok = tui_screen_init(&screen, cells, TUI_SCREEN_CELLS(12, 40), 12, 40);
-  uint32_t before = peer(), start = micros();
+  uint32_t start = micros(), before = peer();
   for (unsigned i = 0; i < 32; ++i) {
     __asm__ volatile ("" ::: "memory");
     ok &= scans();
   }
-  uint32_t scan_us = micros() - start;
+  uint32_t after = peer(), scan_us = micros() - start;
+  // A slow UART can keep the peer busy long after the scans finished.
+  if (BOARD_PEER && (after == UINT32_MAX || after <= before)) ok = false;
   for (uint8_t i = 0; i < 3 && ok; ++i) {
     ok = render(i);
     send(i == 0 ? "<A>" : i == 1 ? "<B>" : "<C>");
   }
-  uint32_t after = peer();
-  if (BOARD_PEER && (after == UINT32_MAX || after <= before)) ok = false;
-  send("\nUART");
+  if (peer() == UINT32_MAX) ok = false;
+#if defined(CC_ARCH_RP2)
+#if PICO_RP2350
+  send("\nUART2 rp2350");
+#elif PICO_RP2040
+  send("\nUART2 rp2040");
+#else
+#error "Unknown RP2 target"
+#endif
+  number(clock_get_hz(clk_sys));
+#elif defined(__AVR_ATmega2560__)
+  send("\nUART2 atmega2560");
+  number(F_CPU);
+#else
+#error "Add this board to the UART capture matrix"
+#endif
   number(BOARD_BAUD);
   number(events);
   number(waits);
