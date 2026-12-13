@@ -167,6 +167,126 @@ static void positions(void)
 
 static void stalled(void *unused) { (void)unused; }
 
+static void idle_and_edits(void)
+{
+    tui_scrollbuf_t log;
+    char label[] = "A界B";
+    start(4, 16, sizeof(ring));
+    mcurses_set_drain(&term, drain, NULL);
+    text(0, 0, 4, label, sizeof(label) - 1);
+    text(1, 5, 2, "XY", 2);
+    tui_scroll_init(&log);
+    tui_scroll_add_line(&log, "😀", MCURSES_ATTR_BOLD);
+    ui.elements[2] = (tui_element_t){
+        .type = TUI_ELEM_SCROLL_AREA, .flags = TUI_FLAG_VISIBLE,
+        .y = 1, .w = 16, .h = 2, .data.scroll.sb = &log
+    };
+    text(3, 10, 1, "Z", 1);
+    ui.elements[3].y = 3;
+    frame();
+    assert(cells[16].attr == MCURSES_ATTR_BOLD && !cells[17].utf8[0]);
+    frame();
+    assert(!received && !ui.dirty_any && !log.dirty);
+
+    /* No new layout pass, changed pointers, lengths or dirty marks. */
+    memcpy(label, "A語B", sizeof(label));
+    memcpy(log.lines[0], "😁", sizeof("😁"));
+    frame();
+    assert(strstr(wire, "語") && strstr(wire, "😁"));
+    log.line_attrs[0] = MCURSES_ATTR_REVERSE;
+    frame();
+    assert(received && cells[16].attr == MCURSES_ATTR_REVERSE);
+    frame();
+    assert(!received);
+    tui_scroll_add_line(&log, "second", 0);
+    frame();
+    assert(strstr(wire, "second"));
+    tui_scroll_clear(&log);
+    frame();
+    for (unsigned i = 16; i < 48; ++i)
+        assert(cells[i].utf8[0] == ' ' && !cells[i].attr);
+
+    /* A moved or removed last element need not dirty the remaining tree. */
+    ui.elements[3].x = 8;
+    frame();
+    assert(cells[56].utf8[0] == 'Z' && cells[58].utf8[0] == ' ');
+    ui.elements[3].flags = 0;
+    frame();
+    assert(cells[56].utf8[0] == ' ');
+    ui.elements[3].flags = TUI_FLAG_VISIBLE;
+    frame();
+    assert(cells[56].utf8[0] == 'Z');
+    --ui.elem_count;
+    frame();
+    assert(cells[56].utf8[0] == ' ');
+    frame();
+    assert(!received);
+
+    /* Two records cannot fit a one-cell scratch row. */
+    start(2, 1, sizeof(ring));
+    text(0, 0, 1, "a", 1);
+    text(1, 0, 1, "b", 1);
+    ui.elements[1].y = 1;
+    frame();
+    frame();
+    assert(!received);
+    ui.elements[1].data.text.str = "c";
+    frame();
+    assert(received && cells[1].utf8[0] == 'c');
+}
+
+static void idle_retry(void)
+{
+    char label[] = "ab";
+    start(2, 16, sizeof(ring));
+    text(0, 0, 2, label, 2);
+    frame();
+    frame();
+    assert(!received);
+    /* A blocked first cell leaves the scratch row in use for composition. */
+    label[0] = 'z';
+    uint8_t full[sizeof(ring) - 1] = {0};
+    assert(ipc_pipe_write(&tx, full, sizeof(full)) == sizeof(full));
+    assert(tui_screen_step(&screen, &ui, &term) == TUI_SCREEN_WAIT_TX);
+    assert(!screen.x && !screen.y && cells[0].utf8[0] == 'a');
+    drain(NULL);
+    assert(received == sizeof(full));
+    received = 0;
+    assert(tui_screen_step(&screen, &ui, &term) == TUI_SCREEN_MORE);
+    assert(tui_screen_step(&screen, &ui, &term) == TUI_SCREEN_DONE);
+    drain(NULL);
+    assert(!strcmp(wire, "\033[1;1Hz") && cells[0].utf8[0] == 'z');
+    assert(tui_screen_step(&screen, &ui, &term) == TUI_SCREEN_MORE);
+    tui_screen_invalidate(&screen);
+    frame();
+    assert(strstr(wire, "\033[1;1H\033[0mzb"));
+}
+
+static void backgrounds(void)
+{
+    start(3, 10, sizeof(ring));
+    mcurses_set_drain(&term, drain, NULL);
+    ui.elem_count = 1;
+    ui.elements[0] = (tui_element_t){
+        .type = TUI_ELEM_CONTAINER, .flags = TUI_FLAG_VISIBLE | TUI_FLAG_HAS_BORDER,
+        .w = 10, .h = 3, .border = TUI_BORDER_SINGLE
+    };
+    frame();
+    frame();
+    assert(!received);
+    ui.elements[0].border = TUI_BORDER_DOUBLE;
+    frame();
+    assert(strstr(wire, "╔") && strstr(wire, "╝"));
+    ui.elements[0].flags &= (uint8_t)~TUI_FLAG_HAS_BORDER;
+    ui.elements[0].style = MCURSES_BG_BLUE;
+    frame();
+    for (unsigned i = 0; i < 30; ++i)
+        assert(cells[i].utf8[0] == ' ' && cells[i].attr == MCURSES_BG_BLUE);
+    ui.elem_count = 0;
+    frame();
+    assert(received && !cells[0].attr && !cells[29].attr);
+}
+
 static void pressure(void)
 {
     /* With 36 usable bytes, the first cell leaves one byte too little
@@ -235,7 +355,10 @@ int main(void)
     widths();
     fit_and_style();
     positions();
+    idle_and_edits();
+    idle_retry();
+    backgrounds();
     pressure();
-    puts("PASS UTF-8 widths, wrapping, overlap, attributes, bounded rows and back-pressure");
+    puts("PASS UTF-8 widths, wrapping, overlap, idle edits, scroll, bounded rows and back-pressure");
     return 0;
 }

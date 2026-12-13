@@ -8,12 +8,12 @@ uses `tui_screen_t`, a saved screen and one scratch row. The original
 `vt_screen_t` design below describes a larger, independently editable
 terminal. Its proposed APIs and cost estimates remain design notes.
 
-Orders **01–03** passed their host and simulator checks. Take
-[order 04](#5-implementation-tasks) next. An unchanged buffered frame
-sends zero bytes, yet the [timing sketch](optimization-campaign.md#time-per-frame-and-per-call)
-spent 4,496 simulated µs on ATmega2560, 501 on RP2040 and 173 on RP2350
-rebuilding the rows. [Protosim 08d–08e](optimization-campaign.md#rp2350-terminal-rendering)
-restored all eleven RP2350 frames on Linux and Windows under Wine.
+Orders **01–04** passed their host and simulator checks. [Order 04](optimization-campaign.md#tui-04-idle-frames)
+reduced an unchanged buffered frame to 504 simulated µs on ATmega2560,
+59 on RP2040 and 38 on RP2350. All three still sent zero bytes.
+The next TUI work is [order 05](#5-implementation-tasks) for longer
+grapheme sequences and real terminal widths. Order 06 can proceed
+independently on a host.
 See [section 7](#7-compatibility) for the application interface.
 
 ---
@@ -289,7 +289,7 @@ flags (dirty, wide, continuation) make a cell of 4 bytes instead of 7:
 | 01 | Optimization 01, 06 | Verified in simulation | Compose text, borders, backgrounds and scroll rows into caller-owned storage. Verify all eleven frames against full redraws on ATmega2560, RP2040 and RP2350. Preserve the Uno default. |
 | 02 | 01 | Verified on host | Check wide cells, clipped and malformed UTF-8, bounded combining marks, style changes and overlap. Resume from a full ring and recover from a failed drain. |
 | 03 | 01–02 | Verified in simulation | Measure flash, static RAM, bytes per frame and longest render step. Compare both modes on a 40×12 screen. |
-| 04 | 03 | Ready | Evaluate faster idle frames. Exercise removed and moved elements, in-place text updates and scroll contents before skipping a comparison. Retain the single-row budget. |
+| 04 | 03 | Verified in simulation | [Reduce idle time](optimization-campaign.md#tui-04-idle-frames). Check moved and removed elements, in-place UTF-8 edits and scroll contents. Retain the single-row budget and measure the longest step. |
 | 05 | 02 | Open | Evaluate extended grapheme sequences with terminal-specific widths and bounded storage. Test clipping and cursor positions on real terminals. |
 | 06 | 02 | Open | Evaluate an independent cell-editing API for clear, line drawing and scroll operations. Measure extra RAM against the scratch-row design. |
 | 07 | 06 | Open | Add optional SGR 1006 mouse reporting and hit testing. Compare a cell-to-element table with layout traversal. Charge no RAM to keyboard-only builds. |
@@ -297,8 +297,9 @@ flags (dirty, wide, continuation) make a cell of 4 bytes instead of 7:
 
 The row compositor compares final cells directly, which prevents a parent
 fill followed by a child repaint from generating spurious changes. It
-keeps one saved copy and a row under construction. No per-cell dirty bits
-or dirty counter are needed. A clean frame still costs a comparison pass.
+keeps one saved copy and a row under construction. Between frames the
+scratch row can hold the layout. The renderer can then check live bytes
+directly against the saved cells. No per-cell dirty bits are needed.
 
 ## 6. Target Hardware
 
@@ -307,7 +308,7 @@ or dirty counter are needed. A clean frame still costs a comparison pass.
 | Board | Mode | 40×12 demo static RAM |
 |---|---|---:|
 | Uno, ATmega328P | Damage | 1,443 B |
-| Mega, ATmega2560 | Damage / buffered | 4,161 / 6,606 B |
+| Mega, ATmega2560 | Damage / buffered | 4,161 / 6,607 B |
 | Pico, RP2040 | Damage / buffered | 5,896 / 7,996 B |
 | Pico 2, RP2350 | Damage / buffered | 5,540 / 7,640 B |
 

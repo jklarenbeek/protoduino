@@ -672,10 +672,22 @@ with matching storage on resize.
 attribute. One saved screen plus a scratch row costs
 `(rows + 1) * cols * sizeof(tui_cell_t)`. That is 3,120 bytes at 40×12
 or 12,000 bytes at 80×24, plus `tui_screen_t`. The first paint writes
-every cell. Later frames compare the final row after backgrounds, borders,
-labels and scroll lines have been composed. Short unchanged ASCII gaps
-can cost less to resend than a cursor move. Even a clean frame requires
-comparison work. See the [measured tradeoffs](optimization-campaign.md#09-optional-screen-diffs).
+every cell. Later paints send changed cells and sometimes a short ASCII
+gap that costs less to resend than a cursor move.
+
+**Idle frames.** Buffered rendering enables `TUI_SCREEN_REUSE` by default.
+Between frames the scratch row holds the last layout in declaration order.
+The record needs one byte plus nine bytes per element. A 40-column row
+with six-byte cells fits 26 elements. Larger trees use normal row
+composition. You can set `-DTUI_SCREEN_REUSE=0` across the build to
+save flash. Both settings use the same cell array and step API.
+
+When geometry and styles match, a step checks live text and scroll
+lines against saved cells, including their attributes. This catches
+edits through the same pointer without a dirty mark. Unchanged rows
+skip composition. Overlap, clipping or a mismatch takes the regular
+path through the scratch row. Keep the entire cell array private to
+the renderer between calls. See the [timing and flash measurements](optimization-campaign.md#tui-04-idle-frames).
 
 **UTF-8.** `tui_screen_width(text, bytes, in_flash)` and painting share
 one bounded decoder. It stops before malformed or incomplete sequences

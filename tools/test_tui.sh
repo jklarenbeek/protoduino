@@ -10,11 +10,14 @@ flags=(-std=gnu11 -O2 -Wall -Wextra -Werror -Wno-parentheses -Wno-comment
 if [[ ${SANITIZE:-0} == 1 ]]; then
     flags+=(-fsanitize=address,undefined -fno-omit-frame-pointer)
 fi
-for bytes in 4 8; do
-    "${CC:-cc}" "${flags[@]}" -DTUI_SCREEN_GLYPH_BYTES="$bytes" tools/tests/tui_screen.c \
-        src/lib/tui/{tui_layout,tui_scroll,tui_screen}.c src/lib/text/{utf8,rune16,rune32,mcurses,ansi}.c \
-        src/sys/ipc.c -o "$tmp/screen"
-    "$tmp/screen"
+for reuse in 0 1; do
+    for bytes in 4 8; do
+        echo "== host, reuse=$reuse, glyph bytes=$bytes =="
+        "${CC:-cc}" "${flags[@]}" -DTUI_SCREEN_REUSE="$reuse" -DTUI_SCREEN_GLYPH_BYTES="$bytes" \
+            tools/tests/tui_screen.c src/lib/tui/{tui_layout,tui_scroll,tui_screen}.c \
+            src/lib/text/{utf8,rune16,rune32,mcurses,ansi}.c src/sys/ipc.c -o "$tmp/screen"
+        "$tmp/screen"
+    done
 done
 
 sim="${PROTOSIM:-../protosim/bin/protosim}"
@@ -73,6 +76,11 @@ test_target() {
         --frames ABCDEFGHIJK --budget A=800 --budget B=0 --budget C=15 --budget D=19 \
         --budget E=138 --budget F=182 --budget G=127 --budget H=20 \
         --budget I=107 --budget J=109 --budget K=115
+    local normal="$out/tui-bench-$chip-BUFFERED.txt" compact="$out/tui-bench-$chip-compact.txt"
+    echo "== $chip, buffered without row reuse =="
+    capture tools/tests/tui_bench.ino "$compact" -DTUI_RENDER_MODE=TUI_RENDER_BUFFERED -DTUI_SCREEN_REUSE=0
+    grep -q '^PASS' "$compact"
+    mv "$out/tui_bench-$chip.elf" "$out/tui_bench-compact-$chip.elf"
     for mode in DAMAGE BUFFERED; do
         echo "== $chip, $mode renderer =="
         capture tools/tests/tui_bench.ino "$out/tui-bench-$chip-$mode.txt" "-DTUI_RENDER_MODE=TUI_RENDER_$mode"
@@ -80,6 +88,22 @@ test_target() {
         cat "$out/tui-bench-$chip-$mode.txt"
         echo
     done
+    # Compare bytes and idle latency with the same compiler and simulator.
+    awk '
+        !/^(first|same|digit) / { next }
+        NR == FNR {
+            bytes[$1] = $4
+            if ($1 == "same") { elapsed = $2; longest = $3 }
+            next
+        }
+        !($1 in bytes) || $4 != bytes[$1] { exit 1 }
+        { delete bytes[$1]; ++frames }
+        $1 == "same" {
+            if ($4 != 0 || elapsed >= $2 || longest >= $3) exit 1
+            printf "Idle frame %d -> %d us, longest call %d -> %d us\n", $2, elapsed, $3, longest
+        }
+        END { if (frames != 3) exit 1 }
+    ' "$normal" "$compact" || { echo "FAIL $chip buffered timing or output size"; exit 1; }
 }
 
 for arch in "${@:-avr}"; do

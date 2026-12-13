@@ -20,6 +20,12 @@ extern "C" {
 #error "A cell must fit a four-byte scalar and use an 8-bit byte count"
 #endif
 
+/* Reuse the scratch row between frames for exact layout comparisons.
+ * Set to zero across the build to favor flash size over idle speed. */
+#ifndef TUI_SCREEN_REUSE
+#define TUI_SCREEN_REUSE 1
+#endif
+
 typedef struct {
     uint16_t attr;
     char utf8[TUI_SCREEN_GLYPH_BYTES]; /* zero-padded, empty = wide continuation */
@@ -33,6 +39,9 @@ typedef struct {
     uint8_t rows, cols;
     uint8_t y, x;
     bool known;
+#if TUI_SCREEN_REUSE
+    uint8_t layout_state; /* Private. Scratch holds geometry only between frames. */
+#endif
 } tui_screen_t;
 
 typedef enum {

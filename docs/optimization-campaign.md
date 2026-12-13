@@ -32,10 +32,11 @@ in a developer's checkout.
 | 13a | 12–13 | Verified in simulation | Keep the [remote shell reply](#13a-remote-shell-replies) together when the other core writes to the same terminal. Reject an oversized write without delivering a prefix. |
 | 14 | 05–06 | Verified in simulation | Resolve PD21. Reach a [deferred error handler](#14-deferred-process-errors) without an external wake or application post. Verify the loader still reports refused modules. |
 
-Protosim **08d–08e** restored all eleven [RP2350 frames](#rp2350-terminal-rendering).
-Take [TUI order 04](tui-roadmap.md#5-implementation-tasks) next. Measure
-idle frames on ATmega2560, RP2040 and RP2350. Then return to Protosim
-**08** for GPIO and PWM traces before the sleep checks in **08g**.
+[TUI order 04](#tui-04-idle-frames) passed on ATmega2560, RP2040 and
+RP2350. Return to Protosim **08** next for GPIO and PWM traces before
+the sleep checks in **08g**. The [TUI campaign](tui-roadmap.md#5-implementation-tasks)
+continues with terminal widths in order 05 and the independent cell
+editing API in order 06.
 
 The [library campaign](library-campaign.md) tracks new modules alongside
 these orders. Its [ADC measurements](library-campaign.md#01-evidence-12-december-2026)
@@ -381,6 +382,9 @@ tracking stays the default.
 
 ### Display and storage
 
+These order 09 measurements predate [idle row reuse](#tui-04-idle-frames).
+Set `-DTUI_SCREEN_REUSE=0` for the original buffered configuration.
+
 With avr-gcc 15.3, Arm GNU 14.2 and Pico SDK 2.2.0, all eleven frames
 matched the full redraw in characters and attributes on each target.
 The eight original Linux captures and the three [RP2350 captures](#rp2350-terminal-rendering)
@@ -431,8 +435,8 @@ timing overhead. Layout and UART transmission are outside the interval.
 Linux and Windows under Wine reported identical times and byte counts
 for both modes on both RP2 chips. The RP2350 timer did not advance
 during the unchanged damage pass.
-The digit change sent 7 bytes in place of 1,046. Rebuilding every
-row costs CPU time on idle frames. Use damage tracking for mostly
+The digit change sent 7 bytes in place of 1,046. With reuse disabled,
+the renderer rebuilds every row. Use damage tracking for mostly
 static displays. For cooperative updates yield between steps and
 resume after TX space becomes available. A synchronous drain adds
 its own latency. The timings are simulator observations only.
@@ -482,6 +486,70 @@ delivered the directed event on the first scheduler turn with a slow
 UART. All 16 UTF-8 and regex firmware captures matched the earlier
 Linux build on both hosts. The AVR display sizes and times were
 unchanged. The host screen checks passed with both sanitizers.
+
+### TUI 04 Idle frames
+
+On 13 December 2026 the [40×12 benchmark](../tools/tests/tui_bench.ino)
+at `b1d387f` rebuilt all twelve rows to send zero bytes on an idle
+frame. The [buffered renderer](../src/lib/tui/tui_screen.c) now uses
+the scratch row between frames to store the exact paint order, bounds,
+visibility, styles and borders. When those match, each step compares
+the current text and scroll bytes with the saved cells for one row.
+The comparison uses no hashes and saves no text pointers. Overlapping
+layers, unsupported spans and changed rows use the normal compositor.
+If the records exceed the scratch row, the full frame takes that path.
+
+The table gives simulated µs for the frame and the longest step.
+The timer excludes layout and serial transmission. Disabling reuse
+reproduced the [original measurements](#time-per-frame-and-per-call).
+Linux and Windows under isolated Wine 11.23 gave identical times and
+byte counts for all six benchmark images.
+
+| Target | Idle before | Idle with reuse | First paint with reuse | Digit with reuse |
+|---|---:|---:|---:|---:|
+| ATmega2560 | 4,496 / 580 | 504 / 80 | 15,284 / 2,620 | 1,432 / 952 |
+| RP2040 | 501 / 62 | 59 / 9 | 1,693 / 277 | 154 / 97 |
+| RP2350 | 173 / 26 | 38 / 6 | 840 / 159 | 89 / 53 |
+
+Both settings sent 770 bytes on first paint, zero while idle and
+seven for the digit. Total time for a changed digit fell on every
+target. The longest call during that edit grew by 20, 5 and 4 µs
+respectively because a late mismatch can require both comparison and
+composition. Calls still handle at most one row.
+
+Whole-sketch sizes for [example 22](../examples/7-text-ui/22-tui-render/22-tui-render.ino)
+use avr-gcc 15.3, Arm GNU 14.2 and Pico SDK 2.2.0. Reuse defaults on
+for buffered rendering. Set `-DTUI_SCREEN_REUSE=0` across the build
+for the smaller image. The default damage renderer and Uno sizes
+did not change.
+
+| Target | Flash off → on, B | Static RAM off → on, B |
+|---|---:|---:|
+| ATmega2560 | 12,226 → 13,038 | 6,606 → 6,607 |
+| RP2040 | 23,200 → 24,624 | 7,996 → 7,996 |
+| RP2350 | 21,668 → 23,036 | 7,640 → 7,640 |
+
+With `-fstack-usage`, AVR LTO reported 44 → 46 bytes for `render`.
+Arm GCC reported 120 → 120 bytes on RP2040 and 104 → 112 on RP2350
+for `tui_screen_step`. The layout helper uses 18 bytes on AVR and
+48 on Arm. These are individual compiler estimates. Total stack
+usage also depends on the active call chain and interrupts.
+
+Repeat the [order 09 checks](#order-09-checks) with Protosim `711aa68`.
+The runner compares first, idle and digit output sizes with reuse off
+and on, and requires lower idle time and a shorter longest idle step.
+All eleven demo frames matched the full redraw on the Mega and both
+RP2 chips. Both buffered configurations on both hosts reproduced the
+original 1,653-byte stream exactly. The Uno passed all 19 robustness
+checks.
+
+The [host tests](../tools/tests/tui_screen.c) covered moved, hidden
+and removed elements, in-place UTF-8 edits, scroll attributes, changed
+borders, a layout too large to cache and a TX stall at column zero.
+Both reuse settings passed address and undefined-behavior checks with
+four- and eight-byte glyph slots. A separate comparison of 38,400
+frames per slot size at four, five and eight bytes found identical
+UART output and saved cells with reuse off and on.
 
 ## Generated DFA and interrupt polls
 
