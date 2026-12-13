@@ -234,6 +234,24 @@ size_t ipc_pipe_write(ipc_pipe_t *p, const uint8_t *src, size_t len)
   return written;
 }
 
+/* Command payloads and UTF-8 fragments must either fit or stay untouched.
+ * Check and append under the same lock, even with multiple writers. */
+bool ipc_pipe_write_exact(ipc_pipe_t *p, const uint8_t *src, size_t n)
+{
+  if (!p || !src || !n)
+    return false;
+  bool wake;
+  CC_ATOMIC_SHARED() {
+    if (ipc_pipe_space(p) < n)
+      return false;
+    wake = p->head == p->tail;
+    pipe_append(p, src, n);
+  }
+  if (wake && p->wake_cb)
+    p->wake_cb(p->wake_ctx);
+  return true;
+}
+
 bool ipc_pipe_write_pair(ipc_pipe_t *a, const uint8_t *first, size_t n,
                          ipc_pipe_t *b, const uint8_t *second, size_t m)
 {

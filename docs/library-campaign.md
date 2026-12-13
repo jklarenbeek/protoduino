@@ -11,7 +11,7 @@ The [button and encoder checks](#02-evidence-13-december-2026),
 Protosim **07** verified CLI and MCP diagnostics. Protosim **10**
 verified the packaged servers. [Shared messages and direct routes](#11-and-11a-evidence-13-december-2026)
 passed **11** and **11a** in simulation. [Fixed-point PI control](#07-evidence-13-december-2026)
-passed **07** on seven simulated targets. Take **06** next with the
+passed **07** on seven simulated targets. Finish the [shell campaign](shell-campaign.md) before **06** with the
 simulated I²C controller from **03**. Keep the topic broker in **11b**
 for later.
 Keep I²C and SPI board verification in

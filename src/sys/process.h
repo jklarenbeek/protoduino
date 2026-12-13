@@ -655,6 +655,11 @@ CC_EXTERN int process_start(struct process *p, struct process_args *args);
  */
 CC_EXTERN struct process *process_new(const process_type_t *type, void *storage);
 
+/* Like process_new, with caller-owned data for the first INIT event.
+ * Keep args and the referenced values outside storage and alive through INIT. */
+CC_EXTERN struct process *process_new_args(const process_type_t *type, void *storage,
+                                           process_args_t *args);
+
 /**
  * process_destroy(p)
  *

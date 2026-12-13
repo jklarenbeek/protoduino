@@ -47,7 +47,11 @@ PROCESS_THREAD(ticker, ev, data)
   PROCESS_BEGIN();
 
 #ifndef TICKER_CONF_TICKS
+#if defined(TICKER_CONF_RUNTIME) && TICKER_CONF_RUNTIME
+  timer_set(&self->period, self->period.interval ? self->period.interval : clock_from_millis(TICKER_CONF_MILLIS));
+#else
   timer_set(&self->period, clock_from_millis(TICKER_CONF_MILLIS));
+#endif
 #endif
 
   while (1)

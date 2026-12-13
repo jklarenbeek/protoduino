@@ -493,7 +493,12 @@ if (s) {
 }
 ```
 
-Both calls return before the thread runs. Even a full queue leaves room
+Use `process_new_args(type, storage, args)` with fresh storage and a
+caller-owned `process_args_t` to deliver the argument vector as INIT data.
+It checks the count and stores the pointer before registration. A null
+pointer has the same effect as `process_new(type, storage)`.
+
+These calls return before the thread runs. Even a full queue leaves room
 for startup. The first scheduler visit delivers exactly one
 `PROCESS_EVENT_INIT` unless destruction has already requested cleanup.
 An early poll stays pending for the next pass. A broadcast reaches

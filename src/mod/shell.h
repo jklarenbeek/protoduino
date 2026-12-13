@@ -15,7 +15,7 @@
  *   cont <name>        let a paused process continue
  *   kill <name>        end a process
  *   mods               modules that can be run: number, name, + when running
- *   run <number>       start a module
+ *   run <id> [args]    start a module by number or optional name
  *   get <number>       receive a module into a flash slot (XMODEM-CRC)   [1]
  *   del <number>       end the module of a flash slot and take it out    [1]
  *   ipc                pipes "ticker > blink" and messages "temp => led all"
@@ -64,6 +64,10 @@
 #endif
 #endif
 
+#if SHELL_CONF_LINE < 16 || SHELL_CONF_LINE > 254
+#error "SHELL_CONF_LINE must be 16..254 bytes"
+#endif
+
 #ifndef SHELL_CONF_ECHO
 #define SHELL_CONF_ECHO 1
 #endif
@@ -71,6 +75,17 @@
 // flag for a shell that only shows: no command that changes anything.
 #ifndef SHELL_CONF_READONLY
 #define SHELL_CONF_READONLY 0
+#endif
+
+#include "shell/args.h"
+#ifndef SHELL_CONF_NAMES
+#define SHELL_CONF_NAMES 0
+#endif
+#ifndef SHELL_CONF_ARGS
+#define SHELL_CONF_ARGS 0
+#endif
+#ifndef SHELL_CONF_ARG_BYTES
+#define SHELL_CONF_ARG_BYTES 24
 #endif
 
 #ifndef SHELL_CONF_DEVICE
@@ -94,16 +109,37 @@
 /* The modules a shell can run                                         */
 /* ------------------------------------------------------------------ */
 
+#if SHELL_CONF_ARGS
+/* Each instance owns its arguments through INIT and subsequent commands. */
+typedef struct {
+  process_args_t args;
+  char text[SHELL_CONF_ARG_BYTES];
+} shell_slot_t;
+/* Check without side effects when p is NULL. Apply accepted values to a
+ * freshly cleared instance before INIT, or during a live configuration. */
+typedef bool (*shell_config_fn)(struct process *p, const process_args_t *args);
+#endif
+
 typedef struct shell_module {
   const process_type_t *type;     /* what to run        */
   struct process       *instance; /* where it runs      */
+#if SHELL_CONF_ARGS
+  shell_slot_t *slot;
+  shell_config_fn configure;
+#endif
 } shell_module_t;
 
 extern const shell_module_t shell_modules[];
 extern const uint8_t        shell_module_count;
 
 #define SHELL_MODULES_BEGIN const shell_module_t shell_modules[] CC_PROGMEM = {
+#if SHELL_CONF_ARGS
+#define SHELL_MODULE(name, instance) { &process_type_##name, &(instance).base, NULL, NULL },
+#define SHELL_MODULE_ARGS(name, instance, storage, config) \
+  { &process_type_##name, &(instance).base, &(storage), config },
+#else
 #define SHELL_MODULE(name, instance) { &process_type_##name, &(instance).base },
+#endif
 #define SHELL_MODULES_END \
   }; \
   const uint8_t shell_module_count = sizeof(shell_modules) / sizeof(shell_modules[0]);
@@ -258,7 +294,9 @@ static void shell_line_module(process_shell_t *s, uint8_t i)
   struct process *instance;
   const process_type_t *type;
 
-  shell_put(s, (char)('0' + i));
+  if (i >= 100) shell_put(s, '0' + i / 100);
+  if (i >= 10) shell_put(s, '0' + i / 10 % 10);
+  shell_put(s, '0' + i % 10);
   shell_put(s, ' ');
 #if SHELL_SLOTS
   if (i < SHELL_SLOTS)
@@ -335,6 +373,10 @@ static void shell_line_log(process_shell_t *s, const struct error_info *e)
   shell_eol(s);
 }
 
+#if !SHELL_CONF_READONLY
+#include "shell/launch.h"
+#endif
+
 // Command results: 0 on failure, 1 on success, 2 while loading.
 #define SHELL_REPLIED 3
 #if SHELL_CONF_READONLY
@@ -354,17 +396,16 @@ static uint8_t shell_command(process_shell_t *s, struct process *self, uint8_t c
 
   if (cmd == 'r' || cmd == 'g' || cmd == 'd')
   {
-    uint8_t number = len ? (uint8_t)(word[0] - '0') : 255;
+    uint8_t number;
+    const char *args;
+    shell_word(s, 2, &args);
+    if (!shell_id(word, len, &number)) return 0;
+    if (cmd == 'r') return shell_launch(number, args);
+    if (*args) return 0;
+#if SHELL_SLOTS && SHELL_LOADER
     struct process *instance;
-    const process_type_t *type;
-
-#if SHELL_SLOTS
     if (number < SHELL_SLOTS)
     {
-      // a flash slot
-      if (cmd == 'r')
-        return module_is_installed(number) && module_start(number) != NULL;
-#if SHELL_LOADER
       if (cmd == 'g')
       {
         // only into a free slot: "del" comes first. Then the loader takes
@@ -384,15 +425,9 @@ static uint8_t shell_command(process_shell_t *s, struct process *self, uint8_t c
       instance = module_process(number);
       process_destroy(instance);
       return 1;
-#endif
     }
 #endif
-    number -= SHELL_SLOTS; // wraps below the slots, and is then too large
-    if (cmd != 'r' || number >= shell_module_count)
-      return 0;
-    type = shell_module(number, &instance);
-    // process_new() clears the instance: never on one that runs
-    return instance->state == PROCESS_STATE_NONE && process_new(type, instance) != NULL;
+    return 0;
   }
 
   if (p == NULL)
@@ -460,8 +495,7 @@ static uint8_t shell_command(process_shell_t *s, struct process *self, uint8_t c
       return SHELL_REPLIED;
     }
 #endif
-    ipc_pipe_write(pipe, (const uint8_t *)word, strlen(word));
-    return 1;
+    return ipc_pipe_write_exact(pipe, (const uint8_t *)word, strlen(word));
   }
   return 0;
 }
@@ -577,6 +611,12 @@ static void shell_key(process_shell_t *s, struct process *self)
 
   if (c == '\r' || c == '\n')
   {
+    if (s->len == UINT8_MAX) {
+      s->len = 0;
+      shell_eol(s);
+      s->list = SHELL_SAY_NO;
+      return;
+    }
     s->line[s->len] = 0;
     s->len = 0;
     shell_eol(s);
@@ -608,15 +648,18 @@ static void shell_key(process_shell_t *s, struct process *self)
     return;
   }
 
+  /* Discard an invalid line through its terminator. Never execute a prefix. */
+  if (s->len == UINT8_MAX) return;
   if (c == 8 || c == 127)
   {
     if (s->len > 0)
       s->len--;
   }
-  else if (s->len < sizeof(s->line) - 1)
+  else if (c && s->len < sizeof(s->line) - 1)
   {
     s->line[s->len++] = (char)c;
   }
+  else s->len = UINT8_MAX;
 #if SHELL_CONF_ECHO
   shell_put(s, (char)c);
 #endif

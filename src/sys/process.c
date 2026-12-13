@@ -647,7 +647,7 @@ int process_start(struct process *p, struct process_args *args)
 
 /* ── process_new ──────────────────────────────────────────────────── */
 
-struct process *process_new(const process_type_t *type, void *storage)
+static CC_ALWAYS_INLINE struct process *prepare_process(const process_type_t *type, void *storage)
 {
   if (!type || !storage)
     return NULL;
@@ -667,6 +667,23 @@ struct process *process_new(const process_type_t *type, void *storage)
   p->prio   = pgm_read_byte(&type->prio);
   p->type   = (pstype_t)pgm_read_byte(&type->type);
 
+  return p;
+}
+
+struct process *process_new(const process_type_t *type, void *storage)
+{
+  struct process *p = prepare_process(type, storage);
+  return p && register_process(p) ? p : NULL;
+}
+
+struct process *process_new_args(const process_type_t *type, void *storage, process_args_t *args)
+{
+  if (args && args->argc > PROCESS_CONF_MAX_ARGS)
+    return NULL;
+  struct process *p = prepare_process(type, storage);
+  if (!p)
+    return NULL;
+  p->init_args = args;
   return register_process(p) ? p : NULL;
 }
 

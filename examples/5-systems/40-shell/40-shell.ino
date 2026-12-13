@@ -33,6 +33,8 @@
  *   > join upper serial:0   the digits of the ticker, through a filter
  *   > write blink x         one byte to blink: the LED changes
  *   > kill ticker
+ *   > run ticker 100        restart with a 100 ms period
+ *   > join ticker blink
  *   > log
  *
  * POWER
@@ -53,11 +55,22 @@
 #endif
 #include <sys/idle.h>
 
+#ifndef SHELL_CONF_NAMES
+#define SHELL_CONF_NAMES 1
+#endif
+#ifndef SHELL_CONF_ARGS
+#define SHELL_CONF_ARGS 1
+#endif
+#define TICKER_CONF_RUNTIME SHELL_CONF_ARGS
 #include <mod/ticker.h>
 #include <mod/blink.h>
 #include <mod/upper.h>
 #include <mod/vcc.h>
 #include <mod/shell.h>
+#include <mod/shell/bindings.h>
+#if SHELL_CONF_ARGS
+static shell_slot_t ticker_args;
+#endif
 
 PROCESS_INSTANCE(shell, shell_proc);
 PROCESS_INSTANCE(ticker, ticker_proc);
@@ -67,7 +80,11 @@ PROCESS_INSTANCE(vcc, vcc_proc);
 
 /* What "mods" lists and "run" starts. */
 SHELL_MODULES_BEGIN
+#if SHELL_CONF_ARGS
+  SHELL_MODULE_ARGS(ticker, ticker_proc, ticker_args, shell_ticker)
+#else
   SHELL_MODULE(ticker, ticker_proc)
+#endif
   SHELL_MODULE(blink, blink_proc)
   SHELL_MODULE(upper, upper_proc)
   SHELL_MODULE(vcc, vcc_proc)

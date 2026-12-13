@@ -113,6 +113,9 @@ size_t ipc_pipe_space(const ipc_pipe_t *p);
  */
 size_t ipc_pipe_write(ipc_pipe_t *p, const uint8_t *src, size_t len);
 
+/* Append a nonempty payload in full or return false without changing the pipe. */
+bool ipc_pipe_write_exact(ipc_pipe_t *p, const uint8_t *src, size_t n);
+
 /* Publish two short, nonempty writes to distinct pipes in one critical
  * section. Both must fit or neither is written. Both pipes and their
  * callbacks must remain live through both notifications, after unlock. */

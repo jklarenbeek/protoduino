@@ -446,6 +446,7 @@ async function command(text) {
     await call('process_destroy', p.address);
     say('ok');
   } else if (c === 'run') {
+    if (words.length !== 2) { say('?'); return; }
     const count = SLOTS ? SLOTS.count : 0;
     if (Number(words[1]) < count) {
       const code = (await request('T', 2, Number(words[1])))[0];
