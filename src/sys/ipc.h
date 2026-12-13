@@ -113,6 +113,12 @@ size_t ipc_pipe_space(const ipc_pipe_t *p);
  */
 size_t ipc_pipe_write(ipc_pipe_t *p, const uint8_t *src, size_t len);
 
+/* Publish two short, nonempty writes to distinct pipes in one critical
+ * section. Both must fit or neither is written. Both pipes and their
+ * callbacks must remain live through both notifications, after unlock. */
+bool ipc_pipe_write_pair(ipc_pipe_t *a, const uint8_t *first, size_t n,
+                         ipc_pipe_t *b, const uint8_t *second, size_t m);
+
 /* Read up to len bytes from pipe into dst. Returns number of bytes read (may be 0). */
 size_t ipc_pipe_read(ipc_pipe_t *p, uint8_t *dst, size_t len);
 

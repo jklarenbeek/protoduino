@@ -4,6 +4,8 @@
  * With -DPROCESS_CONF_CORES=2 the matcher runs on core 1.
  * Generate the local header using
  * tools/regexc temperature '^T=-?[0-9]+°C$' > temperature.h
+ * For the fixed boolean matcher add -DREGEX_CONF_DFA=1 and generate
+ * tools/regexc --dfa temperature '^T=-?[0-9]+°C$' > temperature_dfa.h
  */
 #include <protoduino.h>
 #include <sys/process/serial.h>
@@ -13,7 +15,11 @@
 #define REGEX_PIPE_CONF_BUDGET 512
 #endif
 #include <mod/regex.h>
+#if REGEX_CONF_DFA
+#include "temperature_dfa.h"
+#else
 #include "temperature.h"
+#endif
 
 static regex_t m;
 static REGEX_WORKSPACE(work, temperature_states);

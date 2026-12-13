@@ -184,9 +184,17 @@ CC_EXTERN uint_fast32_t CC_TMPL_FN(read32)(void);
  *
  * Queries the TX ring buffer to determine how many bytes can be written without blocking.
  *
- * @return The available space (0 to SERIAL_TX_BUFFER_SIZE).
+ * @return The available space (0 to SERIAL_TX_BUFFER_SIZE - 1).
  */
 CC_EXTERN uint_fast8_t CC_TMPL_FN(write_available)();
+
+#if PROCESS_CONF_PIPELINES > 0
+/* Serial device adapter only. The temporary UART supplier must return
+ * tx_drain() unchanged. Its first negative result restores the normal
+ * supplier and signals that the software ring is ready for a refill. */
+CC_EXTERN void CC_TMPL_FN(tx_arm_refill)(uart_on_tx_complete_fn supplier);
+CC_EXTERN int_fast16_t CC_TMPL_FN(tx_drain)(void);
+#endif
 
 /**
  * @fn uint_fast8_t serial[0..3]_write8(const uint_fast8_t data)

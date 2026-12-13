@@ -8,6 +8,16 @@
 
 #if REGEX_CONF_ENABLED
 /* Select exactly one executor for the entire build. */
+#ifndef REGEX_CONF_DFA
+#define REGEX_CONF_DFA 0
+#endif
+#if REGEX_CONF_DFA != 0 && REGEX_CONF_DFA != 1
+#error "regex: DFA must be 0 or 1"
+#endif
+/* Omit sparse interval search if all generated maps fit the direct prefix. */
+#ifndef REGEX_CONF_DFA_SPARSE
+#define REGEX_CONF_DFA_SPARSE 1
+#endif
 #ifndef REGEX_CONF_BACKTRACK
 #define REGEX_CONF_BACKTRACK 0
 #endif
@@ -15,7 +25,7 @@
 #error "regex: BACKTRACK must be 0 or 1"
 #endif
 #ifndef REGEX_CONF_COMPILE
-#ifdef __AVR__
+#if defined(__AVR__) || REGEX_CONF_DFA
 #define REGEX_CONF_COMPILE 0
 #else
 #define REGEX_CONF_COMPILE 1
@@ -47,7 +57,7 @@
 #define REGEX_CONF_REPEAT 1
 #endif
 #ifndef REGEX_CONF_SEARCH
-#define REGEX_CONF_SEARCH 1
+#define REGEX_CONF_SEARCH (!REGEX_CONF_DFA)
 #endif
 #ifndef REGEX_CONF_STREAM
 #define REGEX_CONF_STREAM 1
@@ -60,6 +70,11 @@
 #endif
 #ifndef REGEX_CONF_BACKREF
 #define REGEX_CONF_BACKREF (REGEX_CONF_BACKTRACK && REGEX_CONF_CAPTURES > 0)
+#endif
+#if REGEX_CONF_DFA && (REGEX_CONF_BACKTRACK || REGEX_CONF_COMPILE || REGEX_CONF_SEARCH || \
+                       REGEX_CONF_IGNORECASE || REGEX_CONF_NAMED || REGEX_CONF_CAPTURES || \
+                       REGEX_CONF_SPANS || REGEX_CONF_BACKREF)
+#error "regex: DFA requires host-generated, case-sensitive boolean whole-record patterns"
 #endif
 #if REGEX_CONF_BACKREF && (!REGEX_CONF_BACKTRACK || !REGEX_CONF_CAPTURES)
 #error "regex: BACKREF requires BACKTRACK and capture slots"

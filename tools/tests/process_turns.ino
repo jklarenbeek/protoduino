@@ -4,6 +4,15 @@
 #include <sys/process.h>
 #include <sys/uart.h>
 
+#if defined(CC_ARCH_RP2)
+#include <stddef.h>
+/* A byte that can be stored independently, within the original word. */
+static_assert(offsetof(struct process, needs_poll) == offsetof(struct process, prio) + 2,
+              "RP2 poll request must have its own byte");
+static_assert(offsetof(struct process, thread) == offsetof(struct process, prio) + 4,
+              "RP2 flags must fit before the thread pointer");
+#endif
+
 static void send_text(const char *s)
 {
     while (*s) {
@@ -58,6 +67,121 @@ void setup()
     send_text("us pipe 1B 7B");
     bool ok = transfer(1);
     ok &= transfer(7);
+    send_text(ok ? "\nPASS\n<DONE>" : "\nFAIL\n<DONE>");
+}
+
+#elif defined(TEST_RAISE_TURNS)
+/* No tick, logger, event or application poll. Check idleness before
+ * every step so an extra call into the scheduler cannot hide a stall. */
+PROCESS_DEFINE(fault, "fault", 2, uint8_t caught, cleaned;);
+PROCESS_INSTANCE(fault, probe);
+
+PROCESS_THREAD(fault, ev, data)
+{
+    (void)data;
+    process_fault_t *self = PROCESS_SELF(fault);
+    PROCESS_BEGIN();
+    PROCESS_RAISE(42);
+    PROCESS_CATCHANY()
+    {
+        if (ev == PROCESS_EVENT_POLL && PT_ERROR_STATE == 42) ++self->caught;
+        PROCESS_RETHROW();
+    }
+    PROCESS_FINALLY()
+    {
+        if (ev == PROCESS_EVENT_EXIT) ++self->cleaned;
+    }
+    PROCESS_END();
+}
+
+void setup()
+{
+    process_init(NULL);
+    uart0_open(UART_BAUD_9600);
+    uint32_t total = 0, longest = 0;
+    bool ok = true;
+    for (unsigned round = 0; round < 64 && ok; ++round) {
+        ok &= process_new(&process_type_fault, &probe) == &probe.base;
+        for (unsigned step = 0; step < 3; ++step) {
+            if (process_is_idle()) {
+                ok = false;
+                break;
+            }
+            uint32_t t = micros();
+            process_run();
+            uint32_t elapsed = micros() - t;
+            total += elapsed;
+            if (elapsed > longest) longest = elapsed;
+            ok &= probe.caught == (step >= 1) && probe.cleaned == (step == 2);
+        }
+        ok &= probe.base.state == PROCESS_STATE_NONE && process_is_idle();
+    }
+    send_text("us 64 raises, max turn");
+    number(total); number(longest);
+    send_text(ok ? "\nPASS\n<DONE>" : "\nFAIL\n<DONE>");
+}
+
+#elif defined(TEST_STARTUP_TURNS)
+/* Compare the same number of successful registrations on older builds,
+ * then exercise the case where INIT had no room in the shared ring. */
+PROCESS_DEFINE(startup, "start", 2, uint8_t starts, early, polls;);
+static process_startup_t batch[5];
+PROCESS_THREAD(startup, ev, data)
+{
+    (void)data;
+    process_startup_t *s = PROCESS_SELF(startup);
+    if (ev == PROCESS_EVENT_EXIT) return PT_FINALIZED;
+    if (ev == PROCESS_EVENT_INIT) ++s->starts;
+    else if (!s->starts) ++s->early;
+    if (ev == PROCESS_EVENT_POLL) ++s->polls;
+    return PT_WAITING;
+}
+
+static bool start_batch(unsigned count, bool full)
+{
+    if (full) {
+        while (process_post(NULL, EVENT_DATA_RECV, NULL)) {}
+    }
+    for (unsigned i = 0; i < count; ++i)
+        if (!process_new(&process_type_startup, &batch[i])) return false;
+    if (full) process_poll(&batch[0].base);
+    return true;
+}
+
+void setup()
+{
+    process_init(NULL);
+    uart0_open(UART_BAUD_9600);
+    uint32_t total = 0, longest = 0;
+    bool ok = true;
+    for (unsigned round = 0; round < 64; ++round) {
+        uint32_t t = micros();
+        ok &= start_batch(3, false);
+        uint32_t before = micros();
+        process_run();
+        uint32_t turn = micros() - before;
+        if (turn > longest) longest = turn;
+        for (unsigned i = 0; i < 3 && !process_is_idle(); ++i) process_run();
+        total += micros() - t;
+        for (unsigned i = 0; i < 3; ++i) {
+            ok &= batch[i].starts == 1 && !batch[i].early;
+            process_destroy(&batch[i].base);
+        }
+        process_run();
+        ok &= process_is_idle();
+    }
+    send_text("us 64 batches of 3, max first turn");
+    number(total); number(longest);
+    ok &= start_batch(5, true);
+    for (unsigned i = 0; i < PROCESS_CONF_EVENT_QUEUE_SIZE + 6; ++i) process_run();
+    unsigned inits = 0, early = 0;
+    for (unsigned i = 0; i < 5; ++i) {
+        inits += batch[i].starts;
+        early += batch[i].early;
+    }
+    send_text("\nfull ring starts, early calls");
+    number(inits); number(early);
+    ok &= inits == 5 && !early && batch[0].polls == 1 && process_is_idle();
     send_text(ok ? "\nPASS\n<DONE>" : "\nFAIL\n<DONE>");
 }
 

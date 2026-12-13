@@ -158,10 +158,16 @@ for k in 1:1 3:1 1:3 7:2 2:7 13:1 1:13 64:1 1:64; do
   fi
 done
 rp2 rp2040 examples/8-multicore/60-two-cores/60-two-cores.ino -DPROCESS_CONF_CORES=2
-talk "60-two-cores: the shell on core 0 starts, joins, stops and kills the modules of core 1" "$O/60-two-cores-rp2040.elf" \
-  ps expect:"ticker   W 3" mods expect:"2 upper" "join upper serial:0" "write upper hello" expect:HELLO \
-  ipc expect:"upper > serial:0" "stop blink" ps expect:"blink    P 3" "cont blink" "kill upper" ps expect:"blink    W 3" \
-  "join nobody blink" expect:"?"
+# The reply and prompt must precede the remote filter's first byte. Its
+# seven-byte input cannot accept the longer command, even in part.
+for k in 1:1 1:3 3:1; do
+  talk "60-two-cores, steps $k: remote writes, pause, resume and kill" "$O/60-two-cores-rp2040.elf --core-skew $k" \
+    ps expect:"ticker   W 3" mods expect:"2 upper" "join upper serial:0" \
+    "write upper abcdefgh" $'expect:write upper abcdefgh\r\n?\r\n> ' \
+    "write upper hello" $'expect:write upper hello\r\nok\r\n> HELLO' \
+    ipc expect:"upper > serial:0" "stop blink" ps expect:"blink    P 3" "cont blink" "kill upper" ps expect:"blink    W 3" \
+    "join nobody blink" expect:"?"
+done
 
 echo
 [ $fails -eq 0 ] && echo "all passed" || echo "$fails failed"

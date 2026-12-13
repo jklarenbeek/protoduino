@@ -159,6 +159,30 @@ size_t ipc_pipe_space(const ipc_pipe_t *p)
   return p->size ? (p->size - ipc_pipe_available(p) - 1) : 0;
 }
 
+/* Caller holds the shared lock and has checked the available space. */
+static CC_ALWAYS_INLINE void pipe_append(ipc_pipe_t *p, const uint8_t *src, size_t towrite)
+{
+  size_t h = p->head;
+  /* first chunk until end of buffer */
+  size_t first = p->size - h;
+  if (first > towrite)
+    first = towrite;
+  memcpy(&p->buf[h], src, first);
+  if (first < towrite)
+  {
+    size_t second = towrite - first;
+    memcpy(p->buf, src + first, second);
+    h = second; /* wrapped, and at most size - 1 bytes in total */
+  }
+  else
+  {
+    h += first;
+    if (h == p->size) h = 0;
+  }
+  CC_MEMORY_BARRIER(); /* the bytes before the index that shows them */
+  p->head = h;
+}
+
 size_t ipc_pipe_write(ipc_pipe_t *p, const uint8_t *src, size_t len)
 {
   if (!p || !src || len == 0)
@@ -194,26 +218,8 @@ size_t ipc_pipe_write(ipc_pipe_t *p, const uint8_t *src, size_t len)
     else
     {
       size_t towrite = (len <= space) ? len : space;
-      size_t h = p->head;
-      was_empty = h == p->tail;
-      /* first chunk until end of buffer */
-      size_t first = p->size - h;
-      if (first > towrite)
-        first = towrite;
-      memcpy(&p->buf[h], src, first);
-      if (first < towrite)
-      {
-        size_t second = towrite - first;
-        memcpy(p->buf, src + first, second);
-        h = second; /* wrapped, and at most size - 1 bytes in total */
-      }
-      else
-      {
-        h += first;
-        if (h == p->size) h = 0;
-      }
-      CC_MEMORY_BARRIER(); /* the bytes before the index that shows them */
-      p->head = h;
+      was_empty = p->head == p->tail;
+      pipe_append(p, src, towrite);
       written = towrite;
     }
   } /* atomic end */
@@ -226,6 +232,27 @@ size_t ipc_pipe_write(ipc_pipe_t *p, const uint8_t *src, size_t len)
     p->wake_cb(p->wake_ctx);
   }
   return written;
+}
+
+bool ipc_pipe_write_pair(ipc_pipe_t *a, const uint8_t *first, size_t n,
+                         ipc_pipe_t *b, const uint8_t *second, size_t m)
+{
+  if (!a || !b || a == b || !first || !second || !n || !m)
+    return false;
+
+  bool wake_a, wake_b;
+  CC_ATOMIC_SHARED() {
+    if (ipc_pipe_space(a) < n || ipc_pipe_space(b) < m)
+      return false;
+    wake_a = a->head == a->tail;
+    wake_b = b->head == b->tail;
+    pipe_append(a, first, n);
+    pipe_append(b, second, m);
+  }
+  /* A wake callback can itself post mail or touch a pipe. */
+  if (wake_a && a->wake_cb) a->wake_cb(a->wake_ctx);
+  if (wake_b && b->wake_cb) b->wake_cb(b->wake_ctx);
+  return true;
 }
 
 size_t ipc_pipe_read(ipc_pipe_t *p, uint8_t *dst, size_t len)

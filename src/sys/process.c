@@ -26,6 +26,18 @@
 /* §A  Private types & static storage                                  */
 /* ================================================================== */
 
+/* The indices are bytes. In particular, compaction must be able to
+ * step back from zero to N - 1 without truncating to zero again. */
+#define CHECK_RING_SIZE(n) _Static_assert((n) > 0 && (n) <= 256, #n " must be 1..256")
+CHECK_RING_SIZE(PROCESS_CONF_EVENT_QUEUE_SIZE);
+#if PROCESS_CONF_EVENT_INBOX
+CHECK_RING_SIZE(PROCESS_CONF_INBOX_SIZE);
+#endif
+#if PROCESS_CONF_CORES > 1
+CHECK_RING_SIZE(PROCESS_CONF_MAILBOX_SIZE);
+#endif
+#undef CHECK_RING_SIZE
+
 /** Internal event entry stored in the ring buffer. */
 struct process_event_entry {
   struct process  *dest; /**< NULL ⟹ broadcast to all active processes */
@@ -52,6 +64,7 @@ struct process_core {
   process_num_events_t       event_tail_;
   struct process            *process_list_;
   volatile uint8_t           poll_requested_;
+  volatile uint8_t           overflow_;
   struct process            *process_error_logger_;
   struct error_info          error_pool_[PROCESS_CONF_ERROR_POOL_SIZE];
   uint8_t                    error_pool_idx_;
@@ -67,25 +80,34 @@ struct process *process_current_core[PROCESS_CONF_CORES];
 #define error_pool           (process_cores[PROCESS_CORE()].error_pool_)
 #define error_pool_idx       (process_cores[PROCESS_CORE()].error_pool_idx_)
 
-/* From one core to another: a ring with one writer, the sending core, and
- * one reader, the receiving one, so that neither needs a lock. The sender
- * keeps interrupts off while it writes (an interrupt handler may send too);
- * the receiver takes a batch in process_run(). A poll that finds the
- * ring full increments `lost`. A changed count makes the receiver
- * poll all its processes. */
+/* Each mailbox has one producer (including that core's ISRs) and one
+ * consumer. The producer announces a destination before checking that it
+ * still accepts mail. Unlink can then retire the address without taking
+ * a lock in an interrupt or waiting for the other core to run its loop. */
 struct process_mail {
   struct process  *dest;
   process_event_t  ev;
   uint8_t          op;   /* PROCESS_MAIL_*: what to do with dest     */
   process_data_t   data; /* of the event, or the pipe of a connection */
 };
-static struct {
+struct mailbox {
   struct process_mail slot[PROCESS_CONF_MAILBOX_SIZE];
-  volatile uint8_t    head;      /* written by the sending core   */
-  volatile uint8_t    tail;      /* written by the receiving core */
-  volatile uint8_t    lost;      /* written by the sending core   */
-  uint8_t             lost_seen; /* written by the receiving core */
-} process_mailbox[PROCESS_CONF_CORES][PROCESS_CONF_CORES]; /* [from][to] */
+  struct process *volatile publishing;
+  volatile uint8_t head; /* written by the sending core   */
+  volatile uint8_t tail; /* written by the receiving core */
+};
+
+/* No core sends itself mail. Keep just the two directions on RP2. */
+static inline struct mailbox *mailbox_for(uint8_t from, uint8_t to)
+{
+  static struct mailbox boxes[PROCESS_CONF_CORES][PROCESS_CONF_CORES - 1];
+#if PROCESS_CONF_CORES == 2
+  (void)from;
+  return &boxes[to][0];
+#else
+  return &boxes[to][from < to ? from : from - 1u];
+#endif
+}
 #else
 static struct process_event_entry events[PROCESS_CONF_EVENT_QUEUE_SIZE];
 static volatile process_num_events_t event_head = 0; /* next write position */
@@ -96,7 +118,7 @@ static struct process *process_list = NULL;
 /* The process whose thread is running; NULL outside call_process(). */
 struct process *process_current = NULL;
 
-/* Poll request flag – set by process_poll(), cleared by do_poll() -- */
+/* Starts, polls and cleanup share a priority pass. */
 static volatile uint8_t poll_requested = 0;
 
 /* Optional structured-log sink ------------------------------------ */
@@ -111,6 +133,15 @@ static uint8_t           error_pool_idx = 0;
 /* §B  Ring-buffer helpers  (non-atomic; caller holds atomic context)  */
 /* ================================================================== */
 
+/* A mask for powers of two. In particular, avoid a 16-bit divide in
+ * interrupt context for the three-entry ring on a small AVR. */
+static inline process_num_events_t event_next(process_num_events_t i)
+{
+  if ((PROCESS_CONF_EVENT_QUEUE_SIZE & (PROCESS_CONF_EVENT_QUEUE_SIZE - 1)) == 0)
+    return (i + 1u) & (PROCESS_CONF_EVENT_QUEUE_SIZE - 1);
+  return ++i == (process_num_events_t)PROCESS_CONF_EVENT_QUEUE_SIZE ? 0 : i;
+}
+
 /**
  * Enqueue one event.  Returns 1 on success, 0 if the ring is full.
  * Caller MUST execute inside CC_ATOMIC_RESTORE() to be ISR-safe.
@@ -123,8 +154,7 @@ static int enqueue_event_nolock(struct process    *dest,
                                  process_data_t    data)
 {
   process_num_events_t head = event_head;
-  process_num_events_t next =
-      (process_num_events_t)((head + 1u) % PROCESS_CONF_EVENT_QUEUE_SIZE);
+  process_num_events_t next = event_next(head);
   if (next == event_tail)
     return 0; /* full */
 
@@ -136,9 +166,7 @@ static int enqueue_event_nolock(struct process    *dest,
 }
 
 #if PROCESS_CONF_CORES > 1
-/* What a mail asks of its process. Each of them writes the process, which
- * only its own core does: the bits of its state, its poll and its pipes
- * share one byte, and a write from the other core could undo another. */
+/* Only the owning scheduler changes state, local poll and pipe fields. */
 #define PROCESS_MAIL_EVENT   0 /* ev and data                            */
 #define PROCESS_MAIL_POLL    1
 #define PROCESS_MAIL_DESTROY 2
@@ -148,30 +176,72 @@ static int enqueue_event_nolock(struct process    *dest,
 #define PROCESS_MAIL_PIPEOUT 6 /* data: the pipe it writes to now        */
 #define PROCESS_MAIL_UNPIPE  7 /* it writes to no pipe                   */
 
-/* Sends an event, or an operation, to process p of core `to`. */
-static int process_mail_op(uint8_t to, struct process *p, uint8_t op, process_event_t ev, process_data_t data)
+/* Keep one copy of each enqueue path. Inlining both under -O3 duplicates
+ * mailbox and inbox handling in the ISR, logging and pipe wake paths. */
+static CC_NO_INLINE int process_mail_op(uint8_t to, struct process *p, uint8_t op,
+                                        process_event_t ev, process_data_t data)
 {
   uint8_t from = PROCESS_CORE();
+  if (to >= PROCESS_CONF_CORES || from == to)
+    return 0;
+  struct mailbox *box = mailbox_for(from, to);
   int ok = 0;
 
   CC_ATOMIC_RESTORE() {
-    uint8_t head = process_mailbox[from][to].head;
-    uint8_t next = (uint8_t)((head + 1u) % PROCESS_CONF_MAILBOX_SIZE);
-    if (next != process_mailbox[from][to].tail) {
-      process_mailbox[from][to].slot[head].dest = p;
-      process_mailbox[from][to].slot[head].ev   = ev;
-      process_mailbox[from][to].slot[head].op   = op;
-      process_mailbox[from][to].slot[head].data = data;
-      CC_MEMORY_BARRIER(); /* the entry before the index that shows it */
-      process_mailbox[from][to].head = next;
-      ok = 1;
-    } else if (op == PROCESS_MAIL_POLL) {
-      process_mailbox[from][to].lost++;
-      ok = 1;
+    box->publishing = p;
+    CC_MEMORY_BARRIER(); /* announce before checking admission */
+    if (p->core == to && p->state != PROCESS_STATE_NONE && p->state != PROCESS_STATE_EXITING) {
+      uint8_t head = box->head;
+      uint8_t next = (uint8_t)((head + 1u) % PROCESS_CONF_MAILBOX_SIZE);
+      if (next != box->tail) {
+        CC_MEMORY_BARRIER(); /* the receiver has released this slot */
+        box->slot[head] = (struct process_mail){ p, ev, op, data };
+        CC_MEMORY_BARRIER();
+        box->head = next;
+        ok = 1;
+      } else if (op == PROCESS_MAIL_POLL || op == PROCESS_MAIL_DESTROY) {
+        /* These requests coalesce. Separate bytes avoid a read/modify/write
+         * across cores. No counter can wrap or poll a replacement process. */
+        if (op == PROCESS_MAIL_POLL)
+          p->remote_poll = 1;
+        else
+          p->remote_destroy = 1;
+        CC_MEMORY_BARRIER();
+        process_cores[to].overflow_ = 1;
+        ok = 1;
+      }
     }
+    CC_MEMORY_BARRIER(); /* commit before releasing the destination */
+    box->publishing = NULL;
   }
-  PROCESS_CONF_WAKE(); /* the other core may wait in WFE */
+  if (ok)
+    PROCESS_CONF_WAKE();
   return ok;
+}
+
+/* The owner has closed admission (EXITING). If a producer could still
+ * publish to p, try again next turn. Otherwise cancel every operation
+ * addressed to this instance, even behind an event blocked by a full
+ * local queue. Leave other mail in FIFO order and the producer's head
+ * untouched. The scan is interruptible and bounded by the snapshot. */
+static int retire_mail(struct process *p)
+{
+  uint8_t to = PROCESS_CORE();
+  CC_MEMORY_BARRIER();
+  for (uint8_t from = 0; from < PROCESS_CONF_CORES; ++from) {
+    if (from == to)
+      continue;
+    struct mailbox *box = mailbox_for(from, to);
+    if (box->publishing == p)
+      return 0;
+    CC_MEMORY_BARRIER();
+    uint8_t head = box->head;
+    CC_MEMORY_BARRIER();
+    for (uint8_t i = box->tail; i != head; i = (uint8_t)((i + 1u) % PROCESS_CONF_MAILBOX_SIZE))
+      if (box->slot[i].dest == p)
+        box->slot[i].dest = NULL;
+  }
+  return 1;
 }
 
 static inline int process_mail(uint8_t to, struct process *p, process_event_t ev, process_data_t data)
@@ -191,17 +261,18 @@ static void process_mail_receive(void)
   for (uint8_t from = 0; from < PROCESS_CONF_CORES; from++) {
     if (from == to)
       continue;
+    struct mailbox *box = mailbox_for(from, to);
     /* New mail can wait for the next turn. A busy sender must not keep
      * the scheduler in this loop indefinitely. */
-    uint8_t head = process_mailbox[from][to].head;
-    while (process_mailbox[from][to].tail != head) {
-      uint8_t tail = process_mailbox[from][to].tail;
+    uint8_t head = box->head;
+    while (box->tail != head) {
+      uint8_t tail = box->tail;
       CC_MEMORY_BARRIER(); /* the index before the entry it shows */
-      struct process_mail m = process_mailbox[from][to].slot[tail];
-      if (m.op == PROCESS_MAIL_EVENT) {
-        /* Mail sent before shutdown must not block later messages. */
-        if (m.dest->state != PROCESS_STATE_NONE && m.dest->state != PROCESS_STATE_EXITING &&
-            !process_post_here(m.dest, m.ev, m.data))
+      struct process_mail m = box->slot[tail];
+      if (!m.dest || m.dest->state == PROCESS_STATE_EXITING) {
+        /* Cancelled or closing. Do not follow a retired pointer. */
+      } else if (m.op == PROCESS_MAIL_EVENT) {
+        if (!process_post_here(m.dest, m.ev, m.data))
           break;
       } else if (m.op == PROCESS_MAIL_DESTROY) {
         process_destroy(m.dest);
@@ -211,7 +282,11 @@ static void process_mail_receive(void)
         process_resume(m.dest);
 #if PROCESS_CONF_PIPELINES > 0
       } else if (m.op == PROCESS_MAIL_PIPEIN) {
-        m.dest->pipein     = (ipc_pipe_t *)m.data;
+        /* Publish the wake target only if this request survived teardown. */
+        ipc_pipe_t *pipe = (ipc_pipe_t *)m.data;
+        pipe->wake_ctx = m.dest;
+        pipe->wake_cb = process_ipc_wake;
+        m.dest->pipein = pipe;
         m.dest->has_pipein = 1;
       } else if (m.op == PROCESS_MAIL_PIPEOUT) {
         m.dest->pipeout     = (ipc_pipe_t *)m.data;
@@ -224,12 +299,21 @@ static void process_mail_receive(void)
         process_poll_here(m.dest);
       }
       CC_MEMORY_BARRIER(); /* read before the slot is given back */
-      process_mailbox[from][to].tail = (uint8_t)((tail + 1u) % PROCESS_CONF_MAILBOX_SIZE);
+      box->tail = (uint8_t)((tail + 1u) % PROCESS_CONF_MAILBOX_SIZE);
     }
-    if (process_mailbox[from][to].lost != process_mailbox[from][to].lost_seen) {
-      process_mailbox[from][to].lost_seen = process_mailbox[from][to].lost;
-      for (struct process *pp = process_list; pp != NULL; pp = pp->next)
+  }
+  if (process_cores[to].overflow_) {
+    process_cores[to].overflow_ = 0;
+    CC_MEMORY_BARRIER();
+    for (struct process *pp = process_list; pp; pp = pp->next) {
+      if (pp->remote_destroy) {
+        pp->remote_destroy = 0;
+        process_destroy(pp);
+      }
+      if (pp->remote_poll) {
+        pp->remote_poll = 0;
         process_poll_here(pp);
+      }
     }
   }
 }
@@ -238,11 +322,14 @@ static void process_mail_receive(void)
 static int process_mail_waiting(void)
 {
   uint8_t to = PROCESS_CORE();
-  for (uint8_t from = 0; from < PROCESS_CONF_CORES; from++)
-    if (from != to && (process_mailbox[from][to].tail != process_mailbox[from][to].head ||
-                       process_mailbox[from][to].lost != process_mailbox[from][to].lost_seen))
+  for (uint8_t from = 0; from < PROCESS_CONF_CORES; from++) {
+    if (from == to)
+      continue;
+    struct mailbox *box = mailbox_for(from, to);
+    if (box->tail != box->head)
       return 1;
-  return 0;
+  }
+  return process_cores[to].overflow_;
 }
 #endif /* PROCESS_CONF_CORES > 1 */
 
@@ -283,7 +370,7 @@ static int process_inbox_pop(struct process             *p,
 {
   if (!p || p->state == PROCESS_STATE_NONE || p->state == PROCESS_STATE_EXITING)
     return 0;
-  if (p->inbox_head == p->inbox_tail)
+  if (p->state == PROCESS_STATE_INIT || p->inbox_head == p->inbox_tail)
     return 0;
 
   out->ev   = p->inbox[p->inbox_tail].ev;
@@ -299,12 +386,29 @@ static int process_inbox_pop(struct process             *p,
 /* §D  process_unlink  –  remove a process from the scheduler list     */
 /* ================================================================== */
 
+/* The owner schedules cleanup with the existing poll bit. Unlike a post,
+ * it cannot fail when the event queue fills. Public polls still ignore
+ * exiting processes. */
+static void request_poll(struct process *p)
+{
+  p->needs_poll = 1;
+  poll_requested = 1;
+  PROCESS_CONF_WAKE();
+}
+
 /* A pool slot can be reused as soon as its state becomes NONE. Cancel
  * old directed events before releasing it. Compact towards the head so
  * an ISR can still append at the head while the consumer owns the tail.
  * Private inbox indices are reset by process_start(). */
 static void process_unlink(struct process *p)
 {
+#if PROCESS_CONF_CORES > 1
+  if (!retire_mail(p)) {
+    p->retiring = 1;
+    request_poll(p);
+    return;
+  }
+#endif
   struct process **q = &process_list;
   while (*q && *q != p)
     q = &(*q)->next;
@@ -323,18 +427,11 @@ static void process_unlink(struct process *p)
   }
   CC_ATOMIC_RESTORE() {
     event_tail = write;
+#if PROCESS_CONF_CORES > 1
+    CC_MEMORY_BARRIER();
+#endif
     p->state = PROCESS_STATE_NONE;
   }
-}
-
-/* The owner schedules cleanup with the existing poll bit. Unlike a post,
- * it cannot fail when the event queue fills. Public polls still ignore
- * exiting processes. */
-static void request_poll(struct process *p)
-{
-  p->needs_poll = 1;
-  poll_requested = 1;
-  PROCESS_CONF_WAKE();
 }
 
 static void begin_cleanup(struct process *p)
@@ -348,13 +445,27 @@ static void begin_cleanup(struct process *p)
 /* §E  call_process  –  dispatch one event to one process              */
 /* ================================================================== */
 
+/* AVR packs state and needs_poll into one byte. An ISR can set that
+ * bit between the load and store of either state change around a callback.
+ * Protect only the read-modify-write, leaving the callback interruptible.
+ * RP2 has an independent byte for needs_poll. */
+static CC_ALWAYS_INLINE void dispatch_state(struct process *p, psstate_t state)
+{
+#if !defined(CC_ARCH_RP2)
+  CC_ATOMIC_RESTORE()
+#endif
+  {
+    p->state = state;
+  }
+}
+
 static void call_process(struct process *p, process_event_t ev, process_data_t data)
 {
   uint8_t cleanup = p->state == PROCESS_STATE_EXITING;
   if (cleanup)
     ev = PROCESS_EVENT_EXIT;
   else
-    p->state = PROCESS_STATE_RUNNING;
+    dispatch_state(p, PROCESS_STATE_RUNNING);
 
   process_current = p;
   ptstate_t ret = p->thread(p, ev, data);
@@ -366,7 +477,7 @@ static void call_process(struct process *p, process_event_t ev, process_data_t d
     else if (p->state == PROCESS_STATE_EXITING)
       begin_cleanup(p); /* self-destruction followed by a yield */
     else
-      p->state = PROCESS_STATE_CALLED;
+      dispatch_state(p, PROCESS_STATE_CALLED);
     return;
   }
 
@@ -387,8 +498,9 @@ static void call_process(struct process *p, process_event_t ev, process_data_t d
 /* §F  do_poll / do_event  –  scheduler tick helpers                   */
 /* ================================================================== */
 
-/* Only the current callback can unlink itself. Destruction of another
- * process schedules its cleanup. Keep the successor across each call. */
+/* INIT takes the process's first poll-pass visit. Keep an early poll
+ * pending for the next turn. No ring capacity or separate pass is needed.
+ * Only the current callback can unlink itself. Keep its successor. */
 static void do_poll(void)
 {
   if (!poll_requested)
@@ -397,17 +509,33 @@ static void do_poll(void)
   struct process *next;
   for (struct process *pp = process_list; pp; pp = next) {
     next = pp->next;
-    if (pp->needs_poll && pp->state != PROCESS_STATE_PAUSED) {
+    process_event_t ev = PROCESS_EVENT_POLL;
+    process_data_t data = NULL;
+    if (pp->state == PROCESS_STATE_INIT) {
+      ev = PROCESS_EVENT_INIT;
+      data = pp->init_args;
+      PT_INIT(&pp->pt);
+      if (pp->needs_poll)
+        poll_requested = 1;
+    } else {
+      if (!pp->needs_poll || pp->state == PROCESS_STATE_PAUSED)
+        continue;
       pp->needs_poll = 0;
-      call_process(pp, PROCESS_EVENT_POLL, NULL);
+#if PROCESS_CONF_CORES > 1
+      if (pp->retiring) {
+        process_unlink(pp); /* cleanup has already finished */
+        continue;
+      }
+#endif
     }
+    call_process(pp, ev, data);
   }
 }
 
 /* Only the poll pass advances cleanup, at most once per turn. */
 static void deliver(struct process *p, const struct process_event_entry *e)
 {
-  if (p->state == PROCESS_STATE_CALLED || p->state == PROCESS_STATE_INIT)
+  if (p->state == PROCESS_STATE_CALLED)
     call_process(p, e->ev, e->data);
 }
 
@@ -429,7 +557,9 @@ static void do_event(void)
     return;
   CC_ATOMIC_RESTORE() {
     e = events[event_tail];
-    event_tail = (process_num_events_t)((event_tail + 1u) % PROCESS_CONF_EVENT_QUEUE_SIZE);
+    if (e.dest && e.dest->state == PROCESS_STATE_INIT)
+      return; /* started inside a poll, outside this turn's sweep */
+    event_tail = event_next(event_tail);
   }
   if (e.ev == PROCESS_EVENT_NONE)
     return;
@@ -461,33 +591,22 @@ void process_init(struct process *error_logger)
 
 /* ── process_start ────────────────────────────────────────────────── */
 
-void process_start(struct process *p, struct process_args *args)
+static int register_process(struct process *p)
 {
-  if (!p || p->state != PROCESS_STATE_NONE)
-    return;
-
+  if (!p->thread)
+    return 0;
   /* Singleton (device) enforcement: reject if another instance with the
    * same thread pointer is already in the list. */
   if (p->type == PROCESS_TYPE_DEVICE) {
     for (struct process *q = process_list; q != NULL; q = q->next) {
       if (q->thread == p->thread)
-        return; /* already running */
+        return 0; /* already running */
     }
   }
 
-  /* Reset only the protothread lc – user fields are the caller's concern. */
-  PT_INIT(&p->pt);
-  p->state      = PROCESS_STATE_INIT;
-  p->needs_poll = 0;
 #if PROCESS_CONF_CORES > 1
-  p->core       = PROCESS_CORE();
+  p->core = PROCESS_CORE();
 #endif
-
-#if PROCESS_CONF_EVENT_INBOX
-  p->inbox_head = 0;
-  p->inbox_tail = 0;
-#endif
-
   /* Insert into the priority-sorted list (stable: equal prio keeps FIFO). */
   struct process **q = &process_list;
   while (*q != NULL && (*q)->prio <= p->prio)
@@ -495,8 +614,29 @@ void process_start(struct process *p, struct process_args *args)
   p->next = *q;
   *q      = p;
 
-  /* Kick the process with its first event. */
-  process_post(p, PROCESS_EVENT_INIT, args);
+#if PROCESS_CONF_CORES > 1
+  CC_MEMORY_BARRIER();
+#endif
+  p->state = PROCESS_STATE_INIT;
+  poll_requested = 1;
+  PROCESS_CONF_WAKE();
+  return 1;
+}
+
+int process_start(struct process *p, struct process_args *args)
+{
+  if (!p || p->state != PROCESS_STATE_NONE)
+    return 0;
+  p->init_args  = args;
+  p->needs_poll = 0;
+#if PROCESS_CONF_CORES > 1
+  p->remote_poll = p->remote_destroy = p->retiring = 0;
+#endif
+#if PROCESS_CONF_EVENT_INBOX
+  p->inbox_head = 0;
+  p->inbox_tail = 0;
+#endif
+  return register_process(p);
 }
 
 /* ── process_new ──────────────────────────────────────────────────── */
@@ -506,8 +646,8 @@ struct process *process_new(const process_type_t *type, void *storage)
   if (!type || !storage)
     return NULL;
 
-  /* Full zero-init of the concrete struct.  Valid for all field types
-   * (lc, child struct pt members, user data). */
+  /* Zero the complete instance, including init_args, pending requests,
+   * inbox indices, child protothreads and user fields. */
   process_size_t sz = process_instance_size(type);
   memset(storage, 0, sz);
 
@@ -520,12 +660,8 @@ struct process *process_new(const process_type_t *type, void *storage)
   p->thread = (process_thread_t)pgm_read_ptr(&type->thread);
   p->prio   = pgm_read_byte(&type->prio);
   p->type   = (pstype_t)pgm_read_byte(&type->type);
-  p->state  = PROCESS_STATE_NONE; /* process_start checks this */
 
-  process_start(p, NULL);
-
-  /* If process_start() rejected the instance, return NULL to signal failure. */
-  return (p->state != PROCESS_STATE_NONE) ? p : NULL;
+  return register_process(p) ? p : NULL;
 }
 
 /* ── process_destroy ──────────────────────────────────────────────── */
@@ -607,17 +743,23 @@ void process_poll(struct process *p)
  * own tick. */
 int process_post(struct process *p, process_event_t ev, process_data_t data)
 {
+  if (ev == PROCESS_EVENT_INIT)
+    return 0;
   if (p && p->core != PROCESS_CORE())
     return process_mail(p->core, p, ev, data);
   return process_post_here(p, ev, data);
 }
 
-static int process_post_here(struct process *p, process_event_t ev, process_data_t data)
+static CC_NO_INLINE int process_post_here(struct process *p, process_event_t ev, process_data_t data)
 #else
 int process_post(struct process *p, process_event_t ev, process_data_t data)
 #endif
 {
   int ok = 0;
+#if PROCESS_CONF_CORES == 1
+  if (ev == PROCESS_EVENT_INIT)
+    return 0;
+#endif
 
   CC_ATOMIC_RESTORE() {
     if (p && (p->state == PROCESS_STATE_NONE || p->state == PROCESS_STATE_EXITING))
@@ -808,12 +950,12 @@ int process_connect(struct process *writer, struct process *reader)
     if (!writer->has_pipein)
       return 0;
     pipe = writer->pipein;
-    pipe->wake_cb  = process_ipc_wake;
-    pipe->wake_ctx = (void *)reader;
 #if PROCESS_CONF_CORES > 1
     if (reader->core != PROCESS_CORE())
       return process_mail_op(reader->core, reader, PROCESS_MAIL_PIPEIN, PROCESS_EVENT_NONE, pipe);
 #endif
+    pipe->wake_ctx = (void *)reader;
+    pipe->wake_cb  = process_ipc_wake;
     reader->pipein     = pipe;
     reader->has_pipein = 1;
     return 1;

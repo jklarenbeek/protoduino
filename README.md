@@ -46,12 +46,13 @@ A mathematically rigorous 8-bit taxonomy for system states, events, and errors.
 Process types you connect instead of write, a command line for a running system, and modules that arrive over the serial line while the system runs.
 - **Implementation**: [`src/mod/`](./src/mod), [`src/sys/module.h`](./src/sys/module.h), [`src/sys/elf.h`](./src/sys/elf.h), [`boot/`](./boot)
 - **Features**: `ticker | blink` style pipes with `process_connect`, a shell that fits an ATtiny85, flash slots, a 2 KB bootloader that takes the unmodified `.elf` file.
+- [Share the AVR ADC](./docs/adc.md) between `sense` and `vcc` while other processes run. A standalone C interface works without the scheduler.
 - **Small parts**: on an ATtiny85, 45 or 25 the shell moves to the PC and the part keeps a [port](./src/mod/port.h); three appliances show it: a [keeper](./examples/6-attiny/51-keeper) for another board, a [sentinel](./examples/6-attiny/52-sentinel) that sleeps and records, a [regulator](./examples/6-attiny/53-regulator).
 
 ### 6. [Unicode & UTF-8 Support](./docs/unicode.md)
 Professional text handling ported from Plan 9, suitable for internationalized displays. UTF-8 everywhere, flash-resident classification tables, verified on-target under protosim.
 - **Implementation**: [`src/lib/text/utf8.h`](./src/lib/text/utf8.h), [`src/lib/text/rune16.h`](./src/lib/text/rune16.h), [`src/lib/text/rune32.h`](./src/lib/text/rune32.h)
-- [UTF-8 regular expressions](./docs/regex.md) support flash patterns, optional runtime compilation, streaming Thompson matching and bounded backtracking with numbered backreferences.
+- [UTF-8 regular expressions](./docs/regex.md) support streaming Thompson matching, [generated DFAs](./docs/regex.md#fixed-records-with-a-generated-dfa) for fixed record formats and bounded backtracking with numbered backreferences.
 
 ---
 
@@ -60,6 +61,8 @@ Professional text handling ported from Plan 9, suitable for internationalized di
 ### 1. Define your process
 ```cpp
 #include <protoduino.h>
+#include <sys/process.h>
+#include <sys/tick.h>
 
 // 1. Define process type with persistent state
 PROCESS_DEFINE(blink, "Blinker", 2,
@@ -72,7 +75,7 @@ PROCESS_INSTANCE(blink, blink_proc);
 
 // 3. Implementation
 PROCESS_THREAD(blink, ev, data) {
-    blink_t *self = PROCESS_SELF(blink);
+    process_blink_t *self = PROCESS_SELF(blink);
     PROCESS_BEGIN();
 
     self->pin = LED_BUILTIN;
@@ -95,11 +98,13 @@ PROCESS_THREAD(blink, ev, data) {
 ```cpp
 void setup() {
     process_init(NULL); // Initialize scheduler
-    process_start(&blink_proc.base, NULL);
+    process_new(&process_type_blink, &blink_proc);
+    tick_start();
 }
 
 void loop() {
-    process_run(); // Drive the cooperative engine
+    process_run();
+    tick_run(); // Wake the process periodically to check millis()
 }
 ```
 
@@ -136,6 +141,7 @@ Most examples in this repository include a `.ino` file. These folders also defin
 |------|-------------|
 | [**Scheduler**](./docs/scheduler.md) | Kernel architecture, priority, and lifecycle. |
 | [**Optimization campaign**](./docs/optimization-campaign.md) | AVR and RP2 measurements, regression tests and open work orders. |
+| [**Library campaign**](./docs/library-campaign.md) | Reusable drivers, process adapters, examples and measured costs. |
 | [**Memory diagnostics**](./docs/optimization-campaign.md#heap-gap-and-module-budgets) | How to read `free_mem()`, sketch sizes and module stack measurements. |
 | [**Protothreads v2**](./docs/protothreads.md) | Exception handling, yielding, and state machines. |
 | [**IPC**](./docs/ipc.md) | Deep dive into Messages and Pipes. |
@@ -150,10 +156,10 @@ Most examples in this repository include a `.ino` file. These folders also defin
 | [**The Examples**](./examples/README.md) | The examples as a course, track by track. |
 | [**Unicode**](./docs/unicode.md) | UTF-8 codec strictness, rune16/rune32 tables, `PROTODUINO_UNICODE_LEVEL`. |
 | [**Text examples**](./docs/text.md) | UTF-8 cursors, builders, Arduino streams and terminal output. |
-| [**Regular expressions**](./docs/regex.md) | Thompson and backtracking engines, pattern compiler, byte spans and pipe validation. |
+| [**Regular expressions**](./docs/regex.md) | Thompson, generated DFA and backtracking engines, pattern compiler, byte spans and pipe validation. |
 | [**mcurses**](./docs/mcurses.md) | Lean terminal output driver — VT/ANSI escapes over an `ipc_pipe_t`. |
-| [**TUI**](./docs/tui.md) | Damage-tracked, Clay-inspired terminal UI layout engine (output side). |
-| [**TUI Roadmap**](./docs/tui-roadmap.md) | *Future* Option C: full virtual-terminal cell buffer + diff rendering. |
+| [**TUI**](./docs/tui.md) | Terminal layouts with damage tracking or optional UTF-8 screen diffs. |
+| [**TUI Roadmap**](./docs/tui-roadmap.md) | Buffered rendering on Mega and RP2040, memory costs and remaining work. |
 | [**ANSI Parser**](./docs/ansi.md) | Near-full ANSI/VT input parser (DEC VT500 state machine, key decoding). |
 
 ---

@@ -10,4 +10,9 @@
 #include "./sys/process.conf.h"
 #include "./lib/text/regex/regex.conf.h"
 
+// AVR sense and vcc processes can share a sketch-owned adc_bus_t.
+#ifndef ADC_CONF_ASYNC
+#define ADC_CONF_ASYNC 0
+#endif
+
 #endif

@@ -58,7 +58,8 @@ sketch decides what is connected to what.
 | `31-filter` | A filter between a device and itself: `serial:0 \| upper \| serial:0`. |
 | `32-sensor` | A source that measures: `vcc \| serial:0`. No part and no pin needed. |
 | `33-your-own-module` | Writing one: the five rules of a module, in a sketch. |
-| [`34-regex`](4-modules/34-regex) | Validate UTF-8 serial records on a pipe, optionally on the second RP core. See the [build flags](../docs/regex.md). |
+| [`34-regex`](4-modules/34-regex) | Validate UTF-8 serial records on a pipe, optionally on the second RP core. Select a [generated DFA](../docs/regex.md#fixed-records-with-a-generated-dfa) with `-DREGEX_CONF_ENABLED=1 -DREGEX_CONF_DFA=1`. |
+| [`35-shared-adc`](4-modules/35-shared-adc) | Use a potentiometer and a supply monitor together. Two AVR processes [share the ADC](../docs/adc.md) while other processes run. |
 
 ## 5 Systems
 
@@ -113,7 +114,7 @@ Terminal output and input, independent of tracks 4 to 6.
 | Sketch | What it adds |
 |--------|--------------|
 | `21-process-mcurses` | A dashboard and a line editor share one VT screen. Type `sram` to see the current heap gap. |
-| `22-tui-render` | The layout engine. Needs the RAM of an ATmega2560. |
+| [`22-tui-render`](7-text-ui/22-tui-render/22-tui-render.ino) | The default layout fits an Uno. Try [buffered rendering](../docs/tui.md#76-optional-screen-diffs) on a Mega, RP2040 or RP2350. |
 | `23-ansi-parser` | Reading escape sequences: the parser. |
 | `24-ansi-keys` | Keys: arrows, function keys, modifiers. |
 | `25-tui-robust` | The layout engine against hostile input. |

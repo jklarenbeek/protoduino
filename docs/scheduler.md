@@ -113,7 +113,7 @@ Understanding the three-level struct hierarchy is essential. Get it wrong and yo
 | Level | Type | Role |
 |---|---|---|
 | 1 — protothread engine | `struct pt` | Contains only `lc_t lc`. The Duff's Device resume point. |
-| 2 — scheduler base | `struct process` | First member is `struct pt pt`. Holds all scheduler metadata: `next`, `name`, `prio`, `state`, thread pointer, optional pipe/inbox fields. |
+| 2 — scheduler base | `struct process` | An anonymous union holds the start arguments and later `struct pt pt` at offset zero. Scheduler metadata includes `next`, `name`, `prio`, `state`, thread pointer, optional pipe/inbox fields. |
 | 3 — concrete process | `process_XYZ_t` | First member is `struct process base`. User fields follow. Produced by `PROCESS_DEFINE`. |
 
 ```mermaid
@@ -121,7 +121,7 @@ block-beta
   columns 1
   block:concrete["process_shell_t (concrete)"]
     block:base["struct process base  ← offset 0"]
-      block:pt["struct pt pt  ← offset 0"]
+      block:pt["init_args then struct pt pt  ← offset 0"]
         lc["lc_t lc  ← offset 0  (resume point)"]
       end
       meta["next · name · prio · state · type\nneeds_poll · thread · pipein · pipeout"]
@@ -130,9 +130,9 @@ block-beta
   end
 ```
 
-### 3.2 C99 §6.7.2.1 cast safety
+### 3.2 Base addresses and startup storage
 
-Because each level's first member is the level below, all three pointer types refer to the **same address**. These casts are valid C99:
+The base, the union at offset zero and its active member share the **same address**. The scheduler reads the argument pointer before initializing the continuation. Use the protothread member only from the first dispatch onwards.
 
 ```c
 // All three point to the same address:
@@ -181,7 +181,7 @@ flowchart LR
 
 ### 4.2 `DEVICE_DEFINE` — singleton variant
 
-Identical to `PROCESS_DEFINE` but sets `.type = PROCESS_TYPE_DEVICE` in the descriptor. The scheduler enforces the singleton rule: if a process with the same `thread` pointer is already in the list, `process_start()` silently returns.
+Identical to `PROCESS_DEFINE` but sets `.type = PROCESS_TYPE_DEVICE` in the descriptor. A second registration with the same device thread on this core fails. `process_start()` returns zero and `process_new()` returns `NULL`.
 
 ```c
 DEVICE_DEFINE(uart_driver, "uart0", 0,
@@ -199,10 +199,11 @@ For processes that carry no user state, `PROCESS(name, caption, prio)` is a one-
 PROCESS(heartbeat, "heartbeat", 5);
 
 // Start it:
-process_start(&heartbeat.base, NULL);
+process_new(&process_type_heartbeat, &heartbeat);
 ```
 
-> **COMPATIBILITY** — Old code that wrote `PROCESS(name, c, p)` and then `process_start(&name, NULL)` still compiles. `&name` is `process_name_t*` which passes as `struct process*` because `base` is the first member.
+Use the descriptor with `process_new()` for fresh storage. The shorthand
+provides both the descriptor and the instance.
 
 Each descriptor stores the size of the whole instance, including its
 `struct process` base. AVR keeps the one-byte field used by loadable
@@ -218,7 +219,9 @@ caller-owned storage when a process only needs a pointer to them.
 
 ### 4.4 `PROCESS_INSTANCE` — static single instance
 
-Declares one static, zero-initialised instance of a type. C's default static storage ensures all fields (`lc`, child `struct pt`, user data) start at zero. `process_start()` fills in the scheduler metadata (`name`, `thread`, `prio`, `type`) from the PROGMEM type descriptor before inserting the process into the list.
+Declares zero-initialised storage. Call `process_new()` to install the
+thread, name, priority and kind from its descriptor. Set user fields
+after that call and before the scheduler runs.
 
 ```c
 PROCESS_DEFINE(shell, "shell", 2,
@@ -228,8 +231,8 @@ PROCESS_DEFINE(shell, "shell", 2,
 
 PROCESS_INSTANCE(shell, shell_proc);
 
-// Initialise any non-zero user fields, then start:
-process_start(&shell_proc.base, NULL);
+if (process_new(&process_type_shell, &shell_proc))
+  shell_proc.input_idx = 0;
 ```
 
 ### 4.5 Macro expansion summary
@@ -286,18 +289,28 @@ self->interval_ms = 500;
 
 ### 5.3 Control flow macros
 
-| Macro | Underlying PT call | Behaviour |
+| Macro | Underlying operation | Behaviour |
 |---|---|---|
 | `PROCESS_BEGIN()` | `PT_BEGIN(&pt_process->pt)` | Opens the protothread. Must be the first statement. |
 | `PROCESS_END()` | `PT_END(&pt_process->pt)` | Closes the protothread. Process finalises when reached. |
 | `PROCESS_EXIT()` | `PT_EXIT(&pt_process->pt)` | Early exit — triggers PT_FINALLY cleanup blocks. |
 | `PROCESS_WAIT_EVENT()` | `PT_YIELD(...)` | Yield unconditionally. Resumes on next event. |
 | `PROCESS_WAIT_EVENT_UNTIL(c)` | `PT_YIELD_UNTIL(..., c)` | Yield and retry until condition `c` is true. |
-| `PROCESS_SPAWN(child, thread)` | `PT_SPAWN(...)` | Run a child protothread to completion before continuing. |
+| `PROCESS_SPAWN(child, thread)` | `PT_SPAWN(...)` | Wait for a child and schedule deferred errors. |
+| `PROCESS_RAISE(err)` | `process_poll` + `PT_RAISE` | Save an error code from 4 to 254 and yield to the scheduler. |
+| `PROCESS_CATCH(err)` | `LC_CATCH` | Handle one code. |
+| `PROCESS_CATCHANY()` | `LC_CATCHANY` | Handle remaining errors. Cleanup never counts as an error. |
+| `PROCESS_RETHROW()` | `PT_RETHROW` | Return the caught error to the scheduler. |
+| `PROCESS_FINALLY()` | `PT_FINALLY` | Enter cleanup, including on cancellation. |
 
 ### 5.4 Child protothreads
 
-Child protothreads are declared as `struct pt` fields inside `PROCESS_DEFINE`. They receive their own resume point and are passed to `PROCESS_SPAWN` by `lc`.
+Give the child persistent storage inside `PROCESS_DEFINE`. Pass a stable
+pointer to the same child on every visit. An ordinary child wait lets
+the scheduler sleep. If the direct child calls `PT_RAISE`, the parent
+requests a poll to resume the child. If the child returns an error,
+`PROCESS_SPAWN` raises it in the parent and requests the parent's next
+visit. A standalone protothread still relies on its caller for scheduling.
 
 ```c
 PROCESS_DEFINE(parser, "parser", 3,
@@ -307,7 +320,7 @@ PROCESS_DEFINE(parser, "parser", 3,
 );
 
 PROCESS_THREAD(parser, ev, data) {
-  parser_t *self = PROCESS_SELF(parser);
+  process_parser_t *self = PROCESS_SELF(parser);
   PROCESS_BEGIN();
 
   // Spawn child — suspends this process until child returns
@@ -315,6 +328,9 @@ PROCESS_THREAD(parser, ev, data) {
            vt_parse_thread(&self->child_vt,
                            self->esc_buf, &self->esc_idx));
 
+  PROCESS_CATCHANY() {
+    PROCESS_RETHROW();
+  }
   PROCESS_END();
 }
 ```
@@ -349,6 +365,41 @@ PROCESS_THREAD(sensor, ev, data) {
 }
 ```
 
+### 5.6 Deferred errors
+
+Use `PROCESS_RAISE` inside a process when a handler should run on the next
+visit. Supply a matching `PROCESS_CATCH` or a `PROCESS_CATCHANY` block.
+With no other traffic the handler runs on the next `process_run()`.
+An event already queued for the process can reach the handler sooner,
+in the event phase of the same turn. Read the code from `PT_ERROR_STATE`.
+Use it before yielding again.
+
+```c
+PROCESS_DEFINE(consumer, "consumer", 2, uint8_t last_error;);
+
+PROCESS_THREAD(consumer, ev, data) {
+  process_consumer_t *self = PROCESS_SELF(consumer);
+  PROCESS_BEGIN();
+  for (;;) {
+    PROCESS_WAIT_EVENT();
+    if (ev == PROCESS_EVENT_MSG && !data)
+      PROCESS_RAISE(ERR_ARG_INVALID);
+    // Handle the message here.
+  }
+  PROCESS_CATCHANY() {
+    self->last_error = (uint8_t)PT_ERROR_STATE;
+    PROCESS_RETHROW();
+  }
+  PROCESS_END();
+}
+```
+
+The poll needs no event slot. Rethrowing offers the error to the
+configured logger through an ordinary queued event, which can fail
+when the queue is full. Cancellation before the handler runs takes
+precedence and enters cleanup. The process catch-all skips the reserved
+finalization code 255 even when there is no `PROCESS_FINALLY()` block.
+
 ---
 
 ## 6. The Scheduler Loop
@@ -363,7 +414,7 @@ void setup() {
   // — or —
   process_init(&logger_proc.base);      // structured logging
 
-  process_start(&shell_proc.base, NULL);
+  process_new(&process_type_shell, &shell_proc);
 }
 ```
 
@@ -377,14 +428,16 @@ void setup() {
 
 ### 6.2 `process_run`
 
-Call from Arduino's `loop()`. A process may handle both a poll and an
-event in a single turn. Keep both handlers short.
+Call from Arduino's `loop()`. One priority pass can start several
+processes. Each process it visits can handle one INIT, poll or cleanup
+step. A queued event can follow in the same turn. Keep handlers short,
+especially when registering several processes together.
 
 ```mermaid
 flowchart TD
     run["process_run()"] --> mail["Receive pending mail on multicore builds"]
-    mail --> poll{"Poll requested?"}
-    poll -- yes --> sweep["One pass in priority order, including cleanup"]
+    mail --> poll{"Startup, poll or cleanup pending?"}
+    poll -- yes --> sweep["One pass in priority order"]
     sweep --> inbox
     poll -- no --> inbox{"Private inbox ready?"}
     inbox -- yes --> dispatch["Pop one entry and check its recipient"]
@@ -395,7 +448,7 @@ flowchart TD
     dispatch --> done
 ```
 
-`process_is_idle()` checks for requested polls, scheduled cleanup, queued
+`process_is_idle()` checks for starts, polls, scheduled cleanup, queued
 events, enabled inboxes and incoming mail. Use the platform's
 [idle routine](power.md) to avoid a race between checking and sleeping.
 
@@ -407,20 +460,31 @@ void loop() {
 
 ### 6.3 `process_start`
 
-Registers a pre-allocated static instance and tries to queue `PROCESS_EVENT_INIT` with an optional `process_args` payload in the data argument. Only resets the protothread `lc` — user fields are the caller's responsibility. For `PROCESS_TYPE_DEVICE`, rejects if an instance with the same `thread` pointer already runs.
+Use this lower-level call on the owning core when the instance already
+has a thread and its other metadata. It preserves user fields and returns
+`1` on registration. A null pointer, missing thread, active instance or
+duplicate device returns `0`. Code storing a pointer to this function
+must use the new `int` return type. Calls that ignore the result still
+compile.
 
 ```c
-// Initialise any fields the thread needs on first INIT, then start:
-shell_proc.input_idx = 0;
-process_start(&shell_proc.base, NULL);  // &base is struct process *
+// Restart a configured instance after cleanup. Keep args alive through INIT.
+static struct process_args args;
+if (shell_proc.base.state == PROCESS_STATE_NONE) {
+  shell_proc.input_idx = 0;
+  if (!process_start(&shell_proc.base, &args)) return;
+}
 ```
 
 ### 6.4 `process_new`
 
-The preferred way to start a dynamically-managed process from a pool. Zero-inits the entire concrete struct via `memset`, reads scheduler metadata from the PROGMEM type descriptor, then calls `process_start()`.
+Use this call for fresh storage from `PROCESS_INSTANCE` or a pool.
+It clears the whole instance, copies the metadata from the PROGMEM
+descriptor and registers it with null arguments. Pass only free storage.
+It returns the process pointer on success and `NULL` on rejection.
 
 ```c
-shell_t *s = shell_pool_alloc();
+process_shell_t *s = shell_pool_alloc();
 if (s) {
   // process_new zero-inits s entirely — user fields start at 0.
   struct process *p = process_new(&process_type_shell, s);
@@ -428,9 +492,18 @@ if (s) {
 }
 ```
 
-Leave room for `PROCESS_EVENT_INIT`. Registration can currently succeed
-even if the queue is full, and an earlier broadcast can arrive before
-the queued INIT. See order 12 in the [campaign](optimization-campaign.md).
+Both calls return before the thread runs. Even a full queue leaves room
+for startup. The first scheduler visit delivers exactly one
+`PROCESS_EVENT_INIT` unless destruction has already requested cleanup.
+An early poll stays pending for the next pass. A broadcast reaches
+processes that have finished INIT by dispatch time. If a callback starts
+a child after its place in the pass, a directed event for the child
+waits until its first visit. A broadcast skips that child.
+
+The scheduler reuses the continuation's storage for the argument pointer
+until dispatch. Keep the arguments valid until the process consumes them.
+Order [12](optimization-campaign.md#12-process-startup-and-mailbox-reuse)
+measures the cost of starting a group in one turn.
 
 ### 6.5 `process_destroy`
 
@@ -463,9 +536,9 @@ process_destroy(&shell_proc.base);
 
 ### 7.1 `process_post` — enqueue an event
 
-Returns `1` when queued and `0` on overflow or if a local target is
-inactive or exiting. A remote success means the message entered the
-mailbox. Safe to call from an ISR. `p == NULL` broadcasts on this core.
+Returns `1` when queued. Overflow, a closed target or a caller-supplied
+`PROCESS_EVENT_INIT` returns `0`. A remote success means the message
+entered the mailbox. Safe to call from an ISR. `p == NULL` broadcasts on this core.
 
 ```c
 // Directed event with payload:
@@ -506,7 +579,18 @@ sequenceDiagram
 
 ### 7.3 `process_poll` — lightweight ISR wakeup
 
-Sets a flag on `p` — no ring-buffer slot consumed. On the next `process_run()`, the process is called with `PROCESS_EVENT_POLL` before any queued events. This is the preferred wake mechanism for ISRs that produce data for a pipe.
+Use `process_poll(p)` to wake a local pipe reader from an ISR. It sets
+a flag without consuming a queue slot. Repeated polls coalesce, so the
+reader should check its pipe again before waiting. A runnable process
+receives `PROCESS_EVENT_POLL` on the next poll pass that sees its flag,
+before the scheduler takes a queued event.
+
+A poll requested during a callback survives the return to the scheduler.
+AVR protects the packed state changes on entry and return while leaving
+the callback interruptible. RP2 gives the poll flag a separate byte in
+the existing padding. Rebuild RP2 sketches and libraries together after
+[optimization order 08](optimization-campaign.md#generated-dfa-and-interrupt-polls)
+because the flag layout changed.
 
 ```c
 // Inside an ISR — ipc_pipe_write() calls the wake_cb automatically:
@@ -522,7 +606,7 @@ static void on_rx_byte(uint_fast8_t b) {
 | Event | Value | When sent | `data` payload |
 |---|---|---|---|
 | `PROCESS_EVENT_NONE` | `0x00` | Never sent; used as queue sentinel. | `NULL` |
-| `PROCESS_EVENT_INIT` | `0x01` | Registration tries to enqueue this event. Leave room and see [startup ordering](#64-process_new). | `NULL` or `struct process_args` |
+| `PROCESS_EVENT_INIT` | `0x01` | First poll-pass visit after [registration](#64-process_new). Reserved to the scheduler. | `NULL` or `struct process_args` |
 | `PROCESS_EVENT_POLL` | `0x02` | The poll pass delivers this before queued events. | `NULL` |
 | `PROCESS_EVENT_EXIT` | `0x03` | Scheduler cleanup step. An explicit post to a live process is an ordinary event and requires a handler. | `NULL` during cleanup |
 | `PROCESS_EVENT_ERROR` | `0xFF` | Sent to the logger by `process_log()` for every log entry. | `struct error_info *` |
@@ -552,7 +636,7 @@ ring. A continuously replenished inbox can delay other inboxes and the
 ring, even though polling alone cannot starve queued events.
 
 ```c
-// Enable in protoduino_config.h:
+// Enable in protoduino-config.h:
 #define PROCESS_CONF_EVENT_INBOX  1
 #define PROCESS_CONF_INBOX_SIZE   8   // tune to your burst rate
 ```
@@ -574,21 +658,40 @@ sequenceDiagram
     participant wake as process_ipc_wake()
     participant sched as process_run()
     participant proc as Process (shell)
+    participant tx as ipc_pipe (tx_pipe)
+    participant dev as Serial device
 
     ISR->>pipe: ipc_pipe_write(&rx_pipe, &byte, 1)
     pipe->>wake: wake_cb(ctx) — pipe was empty
     wake->>sched: process_poll(&shell_proc.base)
-    Note over sched: next process_run() tick
+    Note over sched: next scheduler turn
     sched->>proc: PROCESS_EVENT_POLL
     proc->>pipe: PROCESS_PIPE_READ(buf, 1, &n)
     pipe-->>proc: byte data
-    proc->>pipe: PROCESS_PIPE_WRITE_ATOMIC(response, len)
-    pipe-->>ISR: TX ISR drains tx_pipe
+    proc->>tx: PROCESS_PIPE_WRITE_ATOMIC(response, len)
+    tx->>sched: poll serial device on first byte
+    sched->>dev: PROCESS_EVENT_POLL
+    dev->>tx: peek and discard accepted bytes
+    alt bytes remain
+        dev->>ISR: arm refill callback
+        ISR->>sched: poll serial device when TX ring drains
+    end
 ```
+
+Set `serial_process0_proc.baud` after `process_new()` and before the
+first `process_run()`. Registration clears the instance. Its default
+TX pipe holds 95 bytes and the 64-byte driver ring holds 63. Once the
+pipe accepts a burst, the device can finish it without a tick or a
+second application write. Keep interrupts enabled while waiting for
+the UART. If the pipe cannot accept the entire write, the producer
+still needs to resume for the remaining bytes. See the [serial TX
+checks](optimization-campaign.md#13-serial-tx-without-a-tick).
 
 ### 8.2 Declaring and initialising pipes
 
-Pipe buffers must have static lifetime and must be declared **outside** the process struct — they are shared with ISR callbacks.
+Keep pipe storage alive while any process or ISR can access it. The
+serial device embeds both buffers in its persistent singleton. A
+shorter-lived process can use storage declared at file scope.
 
 ```c
 // Declare at file scope:
@@ -745,10 +848,10 @@ PROCESS_THREAD(logger, ev, data) {
 
 // In setup():
 process_init(&logger_proc.base);
-process_start(&logger_proc.base, NULL);
+process_new(&process_type_logger, &logger_proc);
 ```
 
-> **POOL SIZE** — Log entries use a rotating pool of `PROCESS_CONF_ERROR_POOL_SIZE` slots. If the logger is slow and logs arrive in bursts, old entries are silently overwritten. Tune `PROCESS_CONF_ERROR_POOL_SIZE` in `protoduino_config.h`.
+> **POOL SIZE** — Log entries use a rotating pool of `PROCESS_CONF_ERROR_POOL_SIZE` slots. If the logger is slow and logs arrive in bursts, old entries are silently overwritten. Tune `PROCESS_CONF_ERROR_POOL_SIZE` in `protoduino-config.h`.
 
 ---
 
@@ -772,7 +875,7 @@ void add_sensor(uint8_t pin) {
   sensor_t *s = sensor_pool_alloc();
   if (!s) return;  // all slots busy
 
-  // process_new: zero-inits, copies metadata, calls process_start()
+  // process_new: zero-inits, copies metadata, registers the instance
   struct process *p = process_new(&process_type_sensor, s);
   if (p) {
     s->pin = pin;  // set before INIT event is processed
@@ -830,7 +933,14 @@ Processes are inserted into a singly-linked list sorted by `prio` (lower numeric
 
 ## 11. Configuration Reference
 
-Override any knob in `src/protoduino_config.h`. Never edit `process_conf.h` directly — that file only provides the defaults.
+Set overrides in `src/protoduino-config.h` or pass the same definitions to
+every file in the build. The defaults live in `src/sys/process.conf.h`.
+
+The shared queue, enabled inboxes and cross-core mailboxes use byte
+indices. Each ring accepts 1–256 slots, with one slot reserved to
+distinguish a full ring from an empty one. Use at least two slots to
+queue an event. A one-slot shared queue still permits INIT, polls and
+cleanup.
 
 | Knob | Default | Memory impact | Description |
 |---|---|---|---|
@@ -846,7 +956,7 @@ Override any knob in `src/protoduino_config.h`. Never edit `process_conf.h` dire
 ### 11.1 Minimal-footprint configuration
 
 ```c
-// src/protoduino_config.h  — for a deeply constrained sensor node
+// src/protoduino-config.h  — for a deeply constrained sensor node
 #define PROCESS_CONF_NO_PROCESS_NAMES  1   // strip name strings (~20B/process)
 #define PROCESS_CONF_PIPELINES         0   // strip pipe fields (6B/process)
 #define PROCESS_CONF_EVENT_INBOX       0   // no per-process inbox
@@ -857,7 +967,7 @@ Override any knob in `src/protoduino_config.h`. Never edit `process_conf.h` dire
 ### 11.2 High-throughput configuration
 
 ```c
-// src/protoduino_config.h  — for a system with heavy inter-process messaging
+// src/protoduino-config.h  — for a system with heavy inter-process messaging
 #define PROCESS_CONF_EVENT_QUEUE_SIZE  16
 #define PROCESS_CONF_ERROR_POOL_SIZE   8
 #define PROCESS_CONF_EVENT_INBOX       1
@@ -874,7 +984,7 @@ All changes are source-compatible unless marked **breaking**.
 | Old (v1) | New (v2) | Breaking? |
 |---|---|---|
 | `PROCESS(name, c, p)` | Unchanged. Still works. | No |
-| `process_start(&name, NULL)` | `process_start(&name.base)` when using `PROCESS_DEFINE` + `PROCESS_INSTANCE`. Unchanged for `PROCESS()` shorthand. | Only for new-style |
+| `process_start(&name, NULL)` | `process_new(&process_type_name, &name)` for a fresh `PROCESS()` instance. | Use the descriptor on first registration. |
 | `process_exit(p)` | `process_destroy(p)` — old name kept as a `#define` alias. | No (alias provided) |
 | `PROCESS_BEGIN()` with `struct pt *` | `PROCESS_BEGIN()` with `struct process *` — macro references `&pt_process->pt` internally. | No (transparent) |
 | `static` locals in thread body | Fields in `PROCESS_DEFINE`, accessed via `PROCESS_SELF(name)`. | Manual refactor needed |
@@ -885,7 +995,7 @@ All changes are source-compatible unless marked **breaking**.
 1. Wrap any `static` locals that survive yields into a `PROCESS_DEFINE` field block.
 2. Add `type_t *self = PROCESS_SELF(name);` as the first line inside the thread body.
 3. Replace all references to those static locals with `self->field`.
-4. Change `process_start(&name, NULL)` to `process_start(&name.base, NULL)` if you used `PROCESS_INSTANCE`.
+4. Register fresh `PROCESS_INSTANCE(name, instance)` storage with `process_new(&process_type_name, &instance)`.
 5. Replace `process_exit(p)` with `process_destroy(p)` (or leave as-is — the alias handles it).
 
 ---
@@ -902,7 +1012,7 @@ This chapter documents the internal design of `process.c` for anyone working on 
 | `event_head` | `process_num_events_t` | Index of the next slot to write. Advances on enqueue. |
 | `event_tail` | `process_num_events_t` | Index of the next slot to read. Advances on dequeue. |
 | `process_list` | `struct process *` | Head of the priority-sorted intrusive linked list. |
-| `poll_requested` | `volatile uint8_t` | Requests a poll pass, including any scheduled cleanup. |
+| `poll_requested` | `volatile uint8_t` | Requests a pass over starts, polls and cleanup. |
 | `process_error_logger` | `struct process *` | Logger sink registered in `process_init()`. |
 | `error_pool[]` | `struct error_info[POOL_SIZE]` | Rotating pool of log entries posted to the logger. |
 | `error_pool_idx` | `uint8_t` | Monotonically incrementing index; wraps mod `POOL_SIZE`. |
@@ -946,7 +1056,9 @@ It leaves the process in `EXITING` during cleanup. Other calls run in
 | Exited, ended or error | Arm `PT_FINAL` and request cleanup | Release the instance |
 | Finalized | Release the instance | Release the instance |
 
-An error goes to the configured logger before cleanup or release.
+A returned error triggers a best-effort post to the configured logger
+before cleanup or release. `PROCESS_RAISE` first returns `PT_WAITING`
+with a poll pending. The scheduler has no extra test on ordinary waits.
 Self-cancellation delays `PT_FINAL` until the thread returns because
 the yield itself can still write the continuation.
 
@@ -976,7 +1088,9 @@ Unlinking can scan the process list and the local event ring. The ring
 scan moves surviving entries towards the snapshotted head in reverse
 order, preserving FIFO order. An interrupt may still append beyond that
 snapshot. Only the final tail update and release of the slot need to
-run together with interrupts masked. This does not purge remote mail.
+run together with interrupts masked. On two cores, unlink also
+[cancels pending mail](rp2.md#both-cores) for the retiring address.
+An overlapping send can defer release without repeating cleanup.
 
 ### 13.5 Atomicity model
 
@@ -1002,7 +1116,7 @@ sequenceDiagram
         sched->>sched: call_process(p, PROCESS_EVENT_EXIT, NULL)
     end
     sched->>internal: process_unlink(p)
-    internal->>internal: unlink and cancel queued local events for p
+    internal->>internal: retire remote mail, unlink and cancel directed events
     internal->>internal: set state to NONE
     Note over user: p is now a free pool slot
 ```
@@ -1017,7 +1131,7 @@ The rotating error pool is a circular array of `PROCESS_CONF_ERROR_POOL_SIZE` en
 |---|---|
 | `lc-switch.h` | Upstream protothread lc implementation. Changes break `PT_BEGIN`/`PT_END`/`PT_YIELD`. |
 | `pt.h` | Upstream protothread macros. Changing breaks the protothread ABI. |
-| `process_conf.h` | Only provides defaults. User overrides in `protoduino_config.h` must remain valid. |
+| `process.conf.h` | Only provides defaults. User overrides in `protoduino-config.h` must remain valid. |
 | `types.h` | Shared type definitions used across the entire codebase. |
 
 ---
@@ -1047,7 +1161,11 @@ The rotating error pool is a circular array of `PROCESS_CONF_ERROR_POOL_SIZE` en
 | `PROCESS_EXIT()` | Early exit — runs `PT_FINALLY` cleanup. |
 | `PROCESS_WAIT_EVENT()` | Yield unconditionally. |
 | `PROCESS_WAIT_EVENT_UNTIL(c)` | Yield and retry until `c` is true. |
-| `PROCESS_SPAWN(child, thread)` | Run child protothread to completion. |
+| `PROCESS_SPAWN(child, thread)` | Run a child and propagate returned errors. |
+| `PROCESS_RAISE(err)` | Request a poll and defer error handling. |
+| `PROCESS_CATCH(err)`, `PROCESS_CATCHANY()` | Handle a specific code or all remaining errors. |
+| `PROCESS_RETHROW()` | Return the caught error to the scheduler. |
+| `PROCESS_FINALLY()` | Begin cleanup. |
 | `PROCESS_CURRENT()` | Returns the currently-running `struct process *`. |
 
 ### Scheduler functions
@@ -1055,7 +1173,7 @@ The rotating error pool is a circular array of `PROCESS_CONF_ERROR_POOL_SIZE` en
 | Function | Description |
 |---|---|
 | `process_init(logger)` | Initialise scheduler. `logger` may be `NULL`. |
-| `process_start(p, args)` | Register and start a static instance. |
+| `process_start(p, args)` | Register an already configured instance. Returns 1 or 0. |
 | `process_new(type, storage)` | Zero-init storage, copy metadata, then start. |
 | `process_destroy(p)` | Initiate orderly shutdown (runs `PT_FINALLY`). |
 | `process_run()` | Handle pending mail, one poll pass and up to one queued event. Call from `loop()`. |

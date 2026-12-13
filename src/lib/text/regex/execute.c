@@ -1,5 +1,28 @@
 #include "internal.h"
 #if REGEX_CONF_ENABLED && !REGEX_CONF_BACKTRACK
+#if REGEX_CONF_DFA
+#include "dfa.h"
+
+void regex_reset(regex_t *m)
+{
+    m->decoder.need = 0;
+    m->state = m->hi = m->length = 0;
+    m->status = REGEX_OK;
+}
+
+regex_status_t regex_init(regex_t *m, const regex_program_t *p,
+                          regex_thread_t *workspace, size_t bytes, uint8_t flags)
+{
+    (void)workspace;
+    (void)bytes;
+    if (!m || !p) return REGEX_INVALID_ARGUMENT;
+    if (!p->size || !p->states) return REGEX_BAD_PROGRAM;
+    if (flags) return REGEX_UNSUPPORTED;
+    m->program = *p;
+    regex_reset(m);
+    return REGEX_OK;
+}
+#else
 #include "match.h"
 #include <string.h>
 
@@ -198,7 +221,9 @@ static regex_status_t run(regex_t *m, const uint8_t *input, size_t len,
     }
     return REGEX_YIELD;
 }
+#endif /* REGEX_CONF_DFA */
 
+/* Both streaming engines borrow the same bytes and share the public API. */
 #if REGEX_CONF_STREAM
 regex_status_t regex_feed(regex_t *m, const void *input, size_t len,
                           size_t *used, uint16_t *budget)

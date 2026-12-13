@@ -16,9 +16,9 @@
  *     protosim 22-tui-render.elf -m atmega328p -f 16000000 --warp \
  *         --uart0-out out.txt --exit-on-uart "<DONE>" --max-steps 600000000
  *
- * tools/test_tui.sh runs it, and once more built with -DTUI22_FULL_REDRAW,
- * which redraws everything in every frame: each screen of the first has to
- * be the screen of the second, cell for cell, in far fewer bytes.
+ * tools/test_tui.sh compares with -DTUI22_FULL_REDRAW and, on larger
+ * parts, -DTUI_RENDER_MODE=TUI_RENDER_BUFFERED. Each mode must produce
+ * the same final cells and attributes at every marker.
  *
  * TX transport: instead of the interrupt-driven uart0 driver we drain the
  * mcurses TX pipe SYNCHRONOUSLY inside the pipe's wake callback (blocking
@@ -52,6 +52,9 @@
 #include <lib/tui/tui_layout.h>
 #include <lib/tui/tui_render.h>
 #include <lib/tui/tui_scroll.h>
+#if TUI_RENDER_MODE == TUI_RENDER_BUFFERED
+#include <lib/tui/tui_screen.h>
+#endif
 
 #include <string.h>
 
@@ -78,7 +81,12 @@ static ipc_pipe_t rx_pipe;
 /* ---- mcurses + TUI instances ---- */
 static mcurses_t          scr;
 static tui_context_t      tui;
+#if TUI_RENDER_MODE == TUI_RENDER_BUFFERED
+static tui_cell_t         cells[TUI_SCREEN_CELLS(SCR_ROWS, SCR_COLS)];
+static tui_screen_t       screen;
+#else
 static tui_render_queue_t rq;
+#endif
 static tui_scrollbuf_t    logbuf;
 
 /* The status line text is swapped between renders to prove damage tracking. */
@@ -91,10 +99,9 @@ static char        status_buf[]  = " Busy";   /* rewritten in place in frame H *
  * emitted, in order, with no ISR interleaving — and no raw registers.
  * ========================================================================= */
 
-static void uart_init_9600(void)
-{
-    uart0_open(UART_BAUD_9600);
-}
+#ifndef TUI22_BAUD
+#define TUI22_BAUD UART_BAUD_9600
+#endif
 
 static void uart_putc_blocking(uint8_t b)
 {
@@ -171,10 +178,20 @@ static void build_ui(void)
 
 static void render(void)
 {
+#if TUI_RENDER_MODE == TUI_RENDER_BUFFERED
+    /* This fixture has a synchronous drain. A process can instead call
+       step once per turn and yield until the TX pipe has space. */
+    tui_screen_result_t result;
+    do {
+        result = tui_screen_step(&screen, &tui, &scr);
+    } while (result == TUI_SCREEN_MORE);
+    if (result != TUI_SCREEN_DONE) emit_marker("FAIL screen");
+#else
 #ifdef TUI22_FULL_REDRAW
     tui_mark_all_dirty(&tui);  /* the reference: everything, every frame */
 #endif
     tui_render_frame(&tui, &rq, &scr);
+#endif
 }
 
 /* =========================================================================
@@ -185,7 +202,7 @@ void setup(void)
 {
     protoduino_start();
 
-    uart_init_9600();
+    uart0_open(TUI22_BAUD);
 
     ipc_pipe_init(&tx_pipe, tx_buf, sizeof(tx_buf), tx_drain_cb, NULL);
     ipc_pipe_init(&rx_pipe, rx_buf, sizeof(rx_buf), NULL, NULL);
@@ -198,7 +215,12 @@ void setup(void)
     initscr_ex(&scr);
 
     tui_init(&tui, SCR_ROWS, SCR_COLS);
+#if TUI_RENDER_MODE == TUI_RENDER_BUFFERED
+    if (!tui_screen_init(&screen, cells, sizeof(cells) / sizeof(cells[0]), SCR_ROWS, SCR_COLS))
+        return;
+#else
     tui_render_init(&rq);
+#endif
     tui_scroll_init(&logbuf);
 
     tui_scroll_add_line(&logbuf, "boot ok",   MCURSES_ATTR_NORMAL);

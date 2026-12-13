@@ -20,7 +20,7 @@
  *
  *   // 3. Write the thread body:
  *   PROCESS_THREAD(blink, ev, data) {
- *     blink_t *self = PROCESS_SELF(blink);
+ *     process_blink_t *self = PROCESS_SELF(blink);
  *     PROCESS_BEGIN();
  *     self->led_pin    = 13;
  *     self->interval_ms = 500;
@@ -32,7 +32,7 @@
  *   }
  *
  *   // 4. Start it:
- *   process_start(&blink_proc.base, NULL);
+ *   process_new(&process_type_blink, &blink_proc);
  *
  *   // 5. Drive the scheduler from loop():
  *   void loop() { process_run(); }
@@ -40,7 +40,7 @@
  *
  * SCALING DOWN (no user fields, no names, no pipelines)
  * ------------------------------------------------------
- *   Override in protoduino_config.h:
+ *   Override in protoduino-config.h:
  *     #define PROCESS_CONF_NO_PROCESS_NAMES  1
  *     #define PROCESS_CONF_PIPELINES         0
  *     #define PROCESS_CONF_EVENT_INBOX       0
@@ -48,21 +48,21 @@
  *
  *   For zero-overhead processes with no user state:
  *     PROCESS(heartbeat, "hb", 3);
- *     process_start(&heartbeat, NULL);    // heartbeat is struct process directly
+ *     process_new(&process_type_heartbeat, &heartbeat);
  *
  *
  * SCALING UP (pools of processes)
  * --------------------------------
  *   PROCESS_POOL(blink, blink_pool, 4);
  *
- *   blink_t *b = blink_pool_alloc();
+ *   process_blink_t *b = blink_pool_alloc();
  *   if (b) process_new(&process_type_blink, b);
  *
  *
  * STRUCT LAYOUT RULES (read once, never forget)
  * ----------------------------------------------
  *   struct pt          is the protothread engine: { lc_t lc; }
- *   struct process     is the scheduler base:     { struct pt pt; ... }
+ *   struct process     overlays pt and init_args at offset zero.
  *   process_XYZ_t      is the concrete type:      { struct process base; ... }
  *
  *   All three are castable to each other via C99 §6.7.2.1 because the first
@@ -71,18 +71,19 @@
  *   to your concrete type.
  *
  *
- * CONFIG KNOBS (override in protoduino_config.h, never here)
+ * CONFIG KNOBS (override in protoduino-config.h, never here)
  * -----------------------------------------------------------
- *   PROCESS_CONF_EVENT_QUEUE_SIZE   ring-buffer capacity (default 4)
+ *   PROCESS_CONF_EVENT_QUEUE_SIZE   ring slots (1..256, default 4)
  *   PROCESS_CONF_ERROR_POOL_SIZE    rotating error slots  (default 4)
  *   PROCESS_CONF_MAX_ARGS           argv[] size           (default 4)
  *   PROCESS_CONF_EVENT_INBOX        per-process inbox     (default 0)
- *   PROCESS_CONF_INBOX_SIZE         inbox depth           (default 4)
+ *   PROCESS_CONF_INBOX_SIZE         inbox slots (1..256, default 4)
+ *   PROCESS_CONF_MAILBOX_SIZE       mailbox slots per direction (1..256, default 16)
  *   PROCESS_CONF_PIPELINES          IPC pipe support      (default 1)
  *   PROCESS_CONF_PIPELINES_MAX_STAGES                     (default 3)
  *   PROCESS_CONF_NO_PROCESS_NAMES   strip name strings    (default undef)
  *
- * See process_conf.h for defaults.
+ * See process.conf.h for defaults.
  */
 
 #include <protoduino.h>
@@ -187,8 +188,9 @@ typedef ptstate_t (*process_thread_t)(struct process  *pt_process,
 /**
  * struct process  –  base scheduler record.
  *
- * FIRST MEMBER IS struct pt.  This makes the following pointer casts
- * valid via C99 §6.7.2.1 common-initial-sequence:
+ * The first union stores the argument pointer only until first dispatch.
+ * From INIT through cleanup its active member is the protothread. The
+ * addresses at offset zero stay the same:
  *
  *   (struct pt *)p       == &p->pt
  *   (struct process *)p  (when p is a concrete process_XYZ_t *)
@@ -197,7 +199,10 @@ typedef ptstate_t (*process_thread_t)(struct process  *pt_process,
  * User data lives in the concrete struct produced by PROCESS_DEFINE.
  */
 struct process {
-  struct pt        pt;          /**< MUST be first – protothread state    */
+  union {
+    struct pt pt;                 /* first, from INIT through cleanup */
+    struct process_args *init_args; /* before the first dispatch */
+  };
   struct process  *next;        /**< intrusive list, sorted by prio       */
 
 #ifndef PROCESS_CONF_NO_PROCESS_NAMES
@@ -208,7 +213,13 @@ struct process {
 
   psstate_t        state     : 3;
   pstype_t         type      : 2; /**< PROCESS_TYPE_PROCESS / _DEVICE     */
+#if defined(CC_ARCH_RP2)
+  /* Use the padding before the thread pointer. An IRQ can request a
+   * poll with a byte store independent of the scheduler's state. */
+  volatile uint8_t needs_poll;
+#else
   uint8_t          needs_poll: 1;
+#endif
   uint8_t          has_pipein: 1;
   uint8_t          has_pipeout:1;
 
@@ -216,6 +227,9 @@ struct process {
 
 #if PROCESS_CONF_CORES > 1
   uint8_t          core;        /**< the core it runs on: the one that started it */
+  volatile uint8_t remote_poll;    /**< coalesced when the mailbox is full */
+  volatile uint8_t remote_destroy; /**< likewise, teardown wins over a poll */
+  uint8_t          retiring;       /**< retry unlink without rerunning cleanup */
 #endif
 
 #if PROCESS_CONF_PIPELINES > 0
@@ -383,15 +397,13 @@ static CC_ALWAYS_INLINE process_size_t process_instance_size(const process_type_
 /**
  * PROCESS_INSTANCE(type_name, var_name)
  *
- * Declares one static zero-initialised concrete instance.
- * Zero-init is valid full initialisation: lc, child pt members, user
- * fields all start at 0.  process_start() / process_new() set the
- * scheduler metadata (name, thread, prio, type) before inserting into
- * the list; user fields are the caller's responsibility.
+ * Declare zero-initialised storage. Use process_new() to copy the name,
+ * thread, priority and kind from the descriptor. Set user fields after
+ * process_new() and before the scheduler runs.
  *
  * Example:
  *   PROCESS_INSTANCE(shell, shell_proc);
- *   // later: process_start(&shell_proc.base, NULL);
+ *   // later: process_new(&process_type_shell, &shell_proc);
  */
 #define PROCESS_INSTANCE(type_name, var_name) \
   static process_##type_name##_t var_name
@@ -406,7 +418,7 @@ static CC_ALWAYS_INLINE process_size_t process_instance_size(const process_type_
  *
  * Example:
  *   PROCESS_POOL(shell, shell_pool, 4);
- *   shell_t *s = shell_pool_alloc();
+ *   process_shell_t *s = shell_pool_alloc();
  *   if (s) process_new(&process_type_shell, s);
  */
 #define PROCESS_POOL(type_name, pool_name, N)                                  \
@@ -426,12 +438,8 @@ static CC_ALWAYS_INLINE process_size_t process_instance_size(const process_type_
 /**
  * PROCESS(name, caption, priority)
  *
- * One-liner for processes that carry no user fields and just need a
- * single static instance.  100% compatible with existing code that
- * writes  PROCESS(foo, "foo", 2)  and then  process_start(&foo, NULL).
- *
- * &foo  is process_foo_t*, which passes as struct process* because
- * base is the first member.  process_start() accepts it directly.
+ * Define the type and storage together. Start with
+ * process_new(&process_type_foo, &foo) for PROCESS(foo, "foo", 2).
  */
 #define PROCESS(name, caption, priority)                                       \
   PROCESS_DEFINE(name, caption, priority, /* no user fields */);               \
@@ -457,7 +465,7 @@ static CC_ALWAYS_INLINE process_size_t process_instance_size(const process_type_
  *
  * Usage:
  *   PROCESS_THREAD(blink, ev, data) {
- *     blink_t *self = PROCESS_SELF(blink);
+ *     process_blink_t *self = PROCESS_SELF(blink);
  *     PROCESS_BEGIN();
  *     …
  *     PROCESS_END();
@@ -483,7 +491,7 @@ static CC_ALWAYS_INLINE process_size_t process_instance_size(const process_type_
  * Casts pt_process back to the concrete struct pointer.
  * Safe because base is always the first member (§6.7.2.1).
  *
- *   blink_t *self = PROCESS_SELF(blink);
+ *   process_blink_t *self = PROCESS_SELF(blink);
  */
 #define PROCESS_SELF(name) ((process_##name##_t *)pt_process)
 
@@ -508,7 +516,32 @@ static CC_ALWAYS_INLINE process_size_t process_instance_size(const process_type_
  * wakes its reader only when it goes from empty to not empty, so the rest
  * of what arrived at once stayed there until something else happened. */
 #define PROCESS_WAIT_UNTIL(c)            PT_WAIT_UNTIL(&pt_process->pt, (c))
-#define PROCESS_SPAWN(child, thread)     PT_SPAWN(&pt_process->pt, (child), (thread))
+
+/* PT_RAISE saves a handler continuation and returns PT_WAITING. Request
+ * the next visit at the raise site so ordinary waits can still sleep. */
+#define PROCESS_RAISE(err)                                                   \
+  do {                                                                       \
+    process_poll(pt_process);                                                \
+    PT_RAISE(&pt_process->pt, (err));                                        \
+  } while (0)
+
+/* Match PT_CATCH's control flow with a numeric fallback for 16-bit AVR
+ * C++. Without a FINALLY case the switch default also receives PT_FINAL. */
+#define PROCESS_CATCH_IMPL(handler)                                          \
+  do {                                                                       \
+    LC_SET(pt_process->pt.lc) return PT_ENDED;                               \
+    handler                                                                  \
+    PT_ERROR_STATE = (ptstate_t)LC_ERRDEC(pt_process->pt.lc, (lc_t)PT_ERROR); \
+    if (PT_ERROR_STATE == PT_FINALIZED) return PT_FINALIZED;                 \
+  } while (0);
+#define PROCESS_CATCH(err)    PROCESS_CATCH_IMPL(LC_CATCH(pt_process->pt.lc, (err)))
+#define PROCESS_CATCHANY()    PROCESS_CATCH_IMPL(LC_CATCHANY(pt_process->pt.lc))
+#define PROCESS_RETHROW()                PT_RETHROW(&pt_process->pt)
+#define PROCESS_FINALLY()                PT_FINALLY(&pt_process->pt)
+
+#define PROCESS_SPAWN(child, thread)                                         \
+  PT_SPAWN(&pt_process->pt, (child),                                         \
+           process_child_step(pt_process, &(child)->lc, (thread)))
 
 /* ------------------------------------------------------------------ */
 /* §13  process_current  –  scheduler global (read-only in user code)  */
@@ -599,29 +632,25 @@ CC_EXTERN void process_ipc_wake(void *ctx);
 CC_EXTERN void process_init(struct process *error_logger);
 
 /**
- * process_start(p)
+ * process_start(p, args)
  *
- * Register a pre-allocated static instance and send PROCESS_EVENT_INIT.
- * p must be PROCESS_STATE_NONE.  For PROCESS_TYPE_DEVICE, rejects if
- * another instance with the same thread pointer is already running.
- *
- * Caller is responsible for pre-initialising any user fields BEFORE
- * calling process_start; the function only resets the protothread lc.
+ * Register an already configured instance, preserving its user fields.
+ * Returns 1 on success, 0 for NULL, a missing thread, an active instance
+ * or a duplicate device. The owner delivers INIT on the first poll-pass
+ * visit unless destroyed first. Keep args alive until then. No queue or
+ * inbox slot is needed. Use process_new() for fresh PROCESS_INSTANCE storage.
  */
-CC_EXTERN void process_start(struct process *p, struct process_args *args);
+CC_EXTERN int process_start(struct process *p, struct process_args *args);
 
 /**
  * process_new(type, storage)
  *
- * Zero-initialise storage (memset), copy scheduler metadata from the
- * PROGMEM type descriptor, then call process_start().
- *
- * Returns the struct process * on success, NULL if type or storage is
- * NULL or if process_start() rejected the instance (p->state will be
- * PROCESS_STATE_NONE in that case).
+ * Zero-initialise free storage and copy metadata from the descriptor.
+ * Returns the registered process or NULL on rejection. INIT receives
+ * NULL. Never pass storage that still belongs to a running process.
  *
  * Typical usage with a pool:
- *   shell_t *s = shell_pool_alloc();
+ *   process_shell_t *s = shell_pool_alloc();
  *   if (s) process_new(&process_type_shell, s);
  */
 CC_EXTERN struct process *process_new(const process_type_t *type, void *storage);
@@ -632,7 +661,9 @@ CC_EXTERN struct process *process_new(const process_type_t *type, void *storage)
  * The owner schedules PT_FINALLY even for a paused process or full local
  * queue. Each cleanup step receives PROCESS_EVENT_EXIT and NULL. A yield
  * requests another turn. Storage may be reused only after state is NONE.
- * A request from a different core can be dropped if its mailbox is full.
+ * A full mailbox coalesces remote destroy requests per destination.
+ * Stop external senders before releasing an address. Queued work for a
+ * retiring process is cancelled before the slot becomes free.
  *
  * PROCESS_TYPE_DEVICE instances cannot be stopped at runtime; the call
  * is silently ignored for them (devices run until system reset).
@@ -647,7 +678,7 @@ CC_EXTERN void process_destroy(struct process *p);
  * One iteration of the cooperative scheduler.  Call from loop().
  *
  *   1. Receive pending mail up to each sender's current head (multicore).
- *   2. Make one priority-ordered pass over requested polls and cleanup.
+ *   2. Make one priority-ordered pass over INIT, polls and cleanup.
  *   3. Dispatch at most one queued event, checking private inboxes first.
  * A process can receive both a poll and an event. Keep each step short.
  */
@@ -656,17 +687,31 @@ CC_EXTERN void process_run(void);
 /**
  * process_poll(p)
  *
- * Request a PROCESS_EVENT_POLL delivery for p on the next process_run()
- * call.  Safe to call from ISR.
+ * Request a poll on the next eligible pass. A poll received before INIT
+ * stays pending for the following pass. Safe to call from an ISR.
  */
 CC_EXTERN void process_poll(struct process *p);
+
+/* A child raising locally needs another call. A returned error makes
+ * PT_SPAWN raise in the parent, which also needs another call. Keep
+ * both checks local to PROCESS_SPAWN and leave ordinary waits asleep. */
+static CC_ALWAYS_INLINE ptstate_t process_child_step(struct process *p,
+                                                    const lc_t *resume,
+                                                    ptstate_t state)
+{
+  if (PT_ISERROR(state) ||
+      (state == PT_WAITING && *resume >= LC_ERRENC(PT_ERROR) &&
+       *resume < LC_ERRENC(PT_FINALIZED)))
+    process_poll(p);
+  return state;
+}
 
 /**
  * process_post(p, ev, data)
  *
  * Enqueue atomically. NULL broadcasts on this core. Returns 1 if queued,
- * 0 on overflow or if the local target is inactive or exiting. A remote
- * success means the message entered the mailbox.
+ * 0 on overflow, a closed target or the scheduler-reserved INIT event.
+ * Remote success means the message entered the mailbox.
  * Safe to call from ISR (uses CC_ATOMIC_RESTORE).
  *
  * If PROCESS_CONF_EVENT_INBOX is enabled and p != NULL, the event is

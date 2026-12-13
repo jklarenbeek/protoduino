@@ -4,7 +4,11 @@
 #include <stdio.h>
 #include <string.h>
 #include <mod/regex.h>
+#if REGEX_CONF_DFA
+#include "temperature_dfa.h"
+#else
 #include "temperature.h"
+#endif
 #include "repeated.h"
 
 PROCESS_INSTANCE(regex, filter);

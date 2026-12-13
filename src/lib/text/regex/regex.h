@@ -24,7 +24,14 @@ typedef struct {
     uint_farptr_t flash;
 #endif
     uint16_t size;
+#if REGEX_CONF_DFA
+#if REGEX_CONF_DFA_SPARSE
+    uint16_t boundaries;
+#endif
+    uint8_t states, columns, prefix, in_flash;
+#else
     uint8_t states, start, groups, in_flash;
+#endif
 } regex_program_t;
 
 CC_EXTERN regex_status_t regex_open(regex_program_t *p, const uint8_t *bytes, size_t size);
@@ -56,7 +63,24 @@ CC_EXTERN regex_status_t regex_compile(regex_compiler_t *compiler, regex_program
 #endif
 
 typedef struct { uint32_t begin, end; } regex_span_t;
-#if REGEX_CONF_BACKTRACK
+#if REGEX_CONF_DFA
+/* There is no thread list. New callers can pass NULL, 0 to regex_init.
+ * The macro keeps sketches that switch executors source-compatible. */
+typedef uint8_t regex_thread_t;
+#define REGEX_WORKSPACE(name, states) regex_thread_t *const name = NULL
+
+typedef struct {
+    regex_program_t program;
+    utf8_feed_t decoder;
+    uint32_t length;
+#if REGEX_CONF_DFA_SPARSE
+    uint16_t lo, hi;
+#else
+    uint8_t hi;
+#endif
+    uint8_t state, status;
+} regex_t;
+#elif REGEX_CONF_BACKTRACK
 /* A rollback snapshot. Use 16-bit offsets inside bounded records and
  * reserve UINT16_MAX for groups which have not participated. */
 typedef struct {

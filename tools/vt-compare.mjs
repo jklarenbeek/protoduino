@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // vt-compare.mjs - replay terminal output and compare the screens it draws.
 //
-//   node tools/vt-compare.mjs <rows> <cols> <out.txt> [<reference.txt>] [--show <marker>] [--budget <marker>=<bytes> ...]
+//   node tools/vt-compare.mjs <rows> <cols> <out.txt> [<reference.txt>] [--show <marker>] [--frames ABC] [--budget <marker>=<bytes> ...]
 //
 // The output of a sketch is replayed on a small VT terminal: cursor moves,
 // SGR attributes, CR, BS, LF and printable UTF-8. Markers such as <A> in the
@@ -15,8 +15,10 @@ const args = process.argv.slice(2);
 const positional = [];
 const budgets = {};
 const show = [];
+let frames;
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--show') show.push(args[++i]);
+  else if (args[i] === '--frames') frames = args[++i];
   else if (args[i] === '--budget') {
     const [k, v] = args[++i].split('=');
     budgets[k] = Number(v);
@@ -24,14 +26,14 @@ for (let i = 0; i < args.length; i++) {
 }
 const [rows, cols, file, reference] = [Number(positional[0]), Number(positional[1]), positional[2], positional[3]];
 if (!rows || !cols || !file) {
-  console.error('usage: vt-compare.mjs <rows> <cols> <out.txt> [<reference.txt>] [--show <marker>] [--budget <marker>=<bytes>]');
+  console.error('usage: vt-compare.mjs <rows> <cols> <out.txt> [<reference.txt>] [--show <marker>] [--frames ABC] [--budget <marker>=<bytes>]');
   process.exit(2);
 }
 
 // the screens at each marker, and the bytes of each frame
 function replay(path) {
   const bytes = fs.readFileSync(path);
-  const text = bytes.toString('utf8');
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   const blank = (attr) => Array.from({ length: rows }, () => Array.from({ length: cols }, () => [' ', attr]));
   let grid = blank('0');
   let y = 0, x = 0, attr = '0', last = 0;
@@ -39,6 +41,7 @@ function replay(path) {
   for (let i = 0; i < text.length;) {
     const marker = /^<([A-Z])>/.exec(text.slice(i, i + 3));
     if (marker) {
+      if (screens.has(marker[1])) throw new Error(`${path} repeats marker ${marker[1]}`);
       screens.set(marker[1], { grid: grid.map((r) => r.map((c) => [...c])), bytes: Buffer.byteLength(text.slice(last, i)) });
       i += 3;
       last = i;
@@ -65,6 +68,8 @@ function replay(path) {
     if (y >= 0 && y < rows && x >= 0 && x < cols) grid[y][x] = [String.fromCodePoint(cp), attr];
     if (++x >= cols) { x = 0; y = Math.min(rows - 1, y + 1); }
   }
+  if (frames && [...screens.keys()].join('') !== frames)
+    throw new Error(`${path} expected frames ${frames}, received ${[...screens.keys()].join('')}`);
   return screens;
 }
 
@@ -73,6 +78,8 @@ const same = (a, b) => a.every((row, r) => row.every((cell, k) => cell[0] === b[
 const out = replay(file);
 const ref = reference ? replay(reference) : null;
 let failed = 0;
+for (const k of Object.keys(budgets))
+  if (!out.has(k)) throw new Error(`Missing frame ${k} for byte budget`);
 for (const [k, s] of out) {
   let line = `${k}  ${String(s.bytes).padStart(5)} bytes`;
   if (ref) {

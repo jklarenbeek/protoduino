@@ -219,6 +219,21 @@ new index directly. Even for a non-power-of-two ring the copy needs
 no division. `IPC_CONF_FAST_BYTE=1` also specializes one-byte writes.
 Measure both settings on the linked sketch.
 
+### Publishing to two pipes together
+
+Use `ipc_pipe_write_pair(a, first, n, b, second, m)` when a reader
+of the second pipe can immediately produce output on the first.
+The [two-core shell](rp2.md) uses it to queue its reply before a remote
+filter can write to the same terminal.
+
+Both pipes must be distinct and live, and both lengths must be
+positive. If either write cannot fit, the function returns `false`
+without modifying either pipe. On success it appends both spans while
+holding the shared lock, then releases the lock before invoking the
+empty-to-nonempty callbacks in argument order. Keep both pipes and
+their callback contexts alive until the call returns. Keep these
+writes short because both copies share one critical section.
+
 ---
 
 # 2.3 Reading from a Pipe

@@ -10,14 +10,14 @@
 // Emits per UART:
 //  1. PROGMEM name string
 //  2. Singleton instance  (serial_processN_proc)
-//  3. ISR-safe RX callback
+//  3. ISR-safe RX and TX callbacks
 //  4. Thread function body (non-static – matches extern in serial.h)
 //  5. PROGMEM type descriptor (process_type_serial_processN)
 //
 // Do NOT include from any header included repeatedly.
 
 #include "serial.h"
-
+#if PROCESS_CONF_PIPELINES > 0
 // ---- PROGMEM name string -------------------------------------------------
 static const char CC_CONCAT2(CC_TMPL_PREFIX, _name)[]
     CC_PROGMEM = SERIAL_PROCESS_NAME_STR;
@@ -36,6 +36,16 @@ static bool CC_CONCAT2(CC_TMPL_PREFIX, _on_rx)(uint_fast8_t ch)
   return true;
 }
 
+/* Only installed while the pipe has a backlog. Keep IPC and any copying
+ * in the scheduler. The UART asks once more when the ring runs dry. */
+static int_fast16_t CC_TMPL_FN(on_tx_refill)(void)
+{
+  int_fast16_t byte = CC_TMPL2_FN(tx_drain)();
+  if (byte < 0)
+    process_poll(&CC_CONCAT2(CC_TMPL_PREFIX, _proc).base);
+  return byte;
+}
+
 // ---- Thread function body ------------------------------------------------
 ptstate_t CC_CONCAT2(process_thread_, CC_TMPL_PREFIX)(
     struct process *pt_process,
@@ -47,16 +57,16 @@ ptstate_t CC_CONCAT2(process_thread_, CC_TMPL_PREFIX)(
 
   PROCESS_BEGIN();
 
-  /* Default baud rate if caller did not set it before process_new(). */
+  /* The caller can set the baud after process_new() and before INIT. */
   if (self->baud == 0)
     self->baud = PROCESS_SERIAL_DEFAULT_BAUD;
 
-  /* RX pipe – no wake callback; ISR wakes us via process_poll directly. */
+  /* The consumer attaches its RX wake callback when it connects. */
   ipc_pipe_init(&self->rx_pipe,
                 self->rx_buf, sizeof(self->rx_buf),
                 NULL, NULL);
 
-  /* TX pipe – wake callback polls this device whenever user writes data. */
+  /* Only the first write to an empty TX pipe polls the device. */
   ipc_pipe_init(&self->tx_pipe,
                 self->tx_buf, sizeof(self->tx_buf),
                 process_ipc_wake, (void *)pt_process);
@@ -73,17 +83,27 @@ ptstate_t CC_CONCAT2(process_thread_, CC_TMPL_PREFIX)(
   while (1) {
     PROCESS_WAIT_EVENT();
 
-    /* Drain tx_pipe → serial TX ring buffer. */
+    /* Limit a visit to the initial free space, even with a fast UART.
+     * The device is the pipe's only reader. Release each contiguous
+     * span only as far as the driver accepted it. */
     {
-      uint8_t space = CC_TMPL2_FN(write_available)();
-      while (space > 0 && ipc_pipe_available(&self->tx_pipe) > 0) {
-        uint8_t b;
-        if (ipc_pipe_read(&self->tx_pipe, &b, 1) == 1) {
-          if (CC_TMPL2_FN(write8)(b))
-            --space;
-        }
+      uint_fast8_t space = CC_TMPL2_FN(write_available)();
+      while (space) {
+        const uint8_t *bytes;
+        size_t count = ipc_pipe_peek(&self->tx_pipe, &bytes);
+        if (!count) break;
+        if (count > space) count = space;
+        size_t sent = 0;
+        while (sent < count && CC_TMPL2_FN(write8)(bytes[sent]))
+          ++sent;
+        ipc_pipe_discard(&self->tx_pipe, sent);
+        if (sent < count) break;
+        space -= sent;
       }
-      CC_TMPL2_FN(flush)();
+      if (ipc_pipe_available(&self->tx_pipe))
+        CC_TMPL2_FN(tx_arm_refill)(CC_TMPL_FN(on_tx_refill));
+      else
+        CC_TMPL2_FN(flush)();
     }
   }
 
@@ -99,3 +119,4 @@ const process_type_t CC_CONCAT2(process_type_, CC_TMPL_PREFIX) CC_PROGMEM = {
   1,                                          /* priority               */
   PROCESS_TYPE_DEVICE                         /* singleton              */
 };
+#endif /* PROCESS_CONF_PIPELINES > 0 */

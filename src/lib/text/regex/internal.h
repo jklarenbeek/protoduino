@@ -20,6 +20,25 @@ enum {
 /* Above Unicode's maximum. Encodes the ASCII letter of a class escape. */
 #define RX_PREDICATE 0x110000UL
 
+/* RX version 2. State 0 is the start. Header bytes 3..7 hold counts of
+ * states, columns, direct scalar entries and sparse boundaries (u16 LE).
+ * Follow with the direct map, row-major transitions, sorted (u24, column)
+ * boundaries and the bitset of states accepting at EOF. The column between
+ * the direct map and the first boundary is always zero. */
+enum { RX_DFA_VERSION = 2, RX_BOUNDARY = 4 };
+
+static inline uint16_t rx_accept_bytes(uint8_t states)
+{
+    return (states + 7u) / 8u;
+}
+
+#if REGEX_CONF_DFA
+static inline uint16_t rx_boundaries(const regex_program_t *p)
+{
+    return RX_HEADER + p->prefix + (uint16_t)p->states * p->columns;
+}
+#endif
+
 static CC_ALWAYS_INLINE uint8_t rx_read(const regex_program_t *p, uint16_t at)
 {
 #ifdef __AVR__

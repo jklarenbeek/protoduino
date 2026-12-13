@@ -6,11 +6,15 @@ Enable `-DREGEX_CONF_ENABLED=1` across the build. Include
 The matcher works without a scheduler. There is no heap allocation,
 recursive descent or recursive backtracking.
 
-Choose one executor across all C and C++ files. The [Thompson NFA](../src/lib/text/regex/execute.c)
-is the default for streaming and predictable work per scalar. Add
-`-DREGEX_CONF_BACKTRACK=1` for [bounded backtracking](../src/lib/text/regex/backtrack.c)
-when a short record must repeat an earlier field. Only the selected executor
-is compiled. The API, UTF-8 encoding, byte offsets and pipe adapter are shared.
+Choose one executor across all C and C++ files. All three use the same
+UTF-8 input, matching calls and pipe adapter. Only the selected executor
+is compiled.
+
+| What the sketch needs | Executor | Additional build flag |
+|---|---|---|
+| Stream a pattern, search or return byte offsets | [Thompson NFA](../src/lib/text/regex/execute.c) | Default |
+| Validate a fixed record with very little state | [Generated DFA](#fixed-records-with-a-generated-dfa) | `-DREGEX_CONF_DFA=1` |
+| Require an earlier field to repeat in a bounded record | [Backtracking](#backreferences-and-bounded-records) | `-DREGEX_CONF_BACKTRACK=1` |
 
 ## Two ways to supply a pattern
 
@@ -44,7 +48,8 @@ on each call. `regex_open_P` takes an array and selects near or far flash
 reads on AVR. On RP it uses the memory-mapped array. `regex_open` takes a
 pointer and a byte count for an existing program in RAM.
 
-For runtime patterns, enable `REGEX_CONF_COMPILE`. Replace the open call
+For runtime patterns with Thompson or backtracking, enable
+`REGEX_CONF_COMPILE`. Replace the open call
 with the following code inside the function.
 
 ```c
@@ -63,10 +68,73 @@ variable patterns, size the workspace for the largest program you accept.
 A compiled program can be shared. Give each concurrent stream its own
 `regex_t` and workspace, owned by one core.
 
-Both paths use the same [compiler](../src/lib/text/regex/compile.c) and
-[program validator](../src/lib/text/regex/program.c). Either executor can
-run existing Thompson programs. A program containing a backreference
-requires an executor with that feature enabled.
+Both paths use the same [parser](../src/lib/text/regex/compile.c).
+Thompson and backtracking read version 1 programs. A program containing a
+backreference requires backtracking with that feature enabled. The DFA
+reads version 2 tables. The [loader](../src/lib/text/regex/program.c)
+checks the version, lengths and references before publishing a program.
+
+## Fixed records with a generated DFA
+
+For a fixed yes/no question such as “is this a temperature reading?”,
+generate the table once on the host. The following commands reproduce
+the [header](../examples/4-modules/34-regex/temperature_dfa.h) used by
+[example 34](../examples/4-modules/34-regex/34-regex.ino) and build the
+serial filter for an ATmega328P.
+
+```sh
+dir=examples/4-modules/34-regex
+tools/regexc --dfa --max-states 32 temperature '^T=-?[0-9]+°C$' > "$dir/temperature_dfa.h"
+bash tools/build_sketch.sh atmega328p 16000000 "$dir/34-regex.ino" \
+  -DREGEX_CONF_ENABLED=1 -DREGEX_CONF_DFA=1 -DREGEX_CONF_DFA_SPARSE=0 \
+  -DIPC_CONF_FAST_BYTE=1 -DREGEX_PIPE_CONF_BUDGET=16
+```
+
+Use `regex_open_P` as above and pass `regex_init(&m, &program, NULL, 0, 0)`.
+All per-stream state fits in `sizeof(regex_t)`. The compatibility macro
+`REGEX_WORKSPACE` declares a null pointer in this configuration and the
+initializer ignores its size. One flash table can serve many streams.
+
+For a synchronous sketch, copy
+[example 27](../examples/7-text-ui/27-regex/27-regex.ino) and generate
+its `temperature.h` with `tools/regexc --dfa`. Build with
+`REGEX_CONF_ENABLED=1`, `REGEX_CONF_DFA=1`, `REGEX_CONF_STREAM=0` and
+`PROCESS_CONF_PIPELINES=0`. This keeps `regex_match` and the hardware
+UART available while omitting the feed/finish API and serial pipe
+adapter. For this header you can also set `REGEX_CONF_DFA_SPARSE=0`.
+
+The [generator](../tools/regex_dfa.c) supports literals, dot, explicit
+and negated scalar ranges, grouping, alternation, `?`, `*`, `+`, `^` and
+`$`. It always matches an entire record, case sensitively. Use explicit
+`[0-9]` for digits. Named classes such as `\d`, captures, backreferences,
+spans, case folding, search and on-device compilation are unavailable.
+An impossible match still consumes and checks the remaining UTF-8.
+
+Choose the limits for the device before generating a header.
+
+- `--max-states N` limits reachable DFA states, including the dead state
+  if reachable. The tool defaults to 255. Use the target's
+  `REGEX_CONF_MAX_STATES` to catch oversized tables before deployment.
+  Some short expressions expand exponentially. The device returns
+  `REGEX_LIMIT` for a table above its state limit.
+- `--max-bytes N` limits the entire table to 1–65,535 bytes, default
+  65,535. The tool chooses the longest direct lookup prefix ending at
+  a class boundary that fits. Other scalars use sorted boundaries.
+  For this pattern the default table takes 242 bytes and
+  `--max-bytes 113` gives a 113-byte table with 12 sparse boundaries.
+  Exceeding either cap gives a diagnostic and no header. Keep the
+  Thompson build available when a pattern outgrows the target.
+- Leave `REGEX_CONF_DFA_SPARSE=1` unless **every** header reports
+  `0 sparse boundaries`. Setting it to 0 removes the binary search and
+  its cursor. Opening a table with sparse boundaries then returns
+  `REGEX_UNSUPPORTED`. Direct lookup still accepts the full Unicode
+  scalar range through an implicit default column.
+
+On the simulated ATmega328P the direct-only build took 22 bytes per
+stream and ran this match 3.68 times as fast as Thompson at 65 bytes
+per stream. The table costs 173 more bytes per pattern for this example.
+Compare [all four configurations](optimization-campaign.md#generated-dfa-and-interrupt-polls)
+with your own patterns and input before choosing a build.
 
 ## Backreferences and bounded records
 
@@ -125,7 +193,8 @@ With `REGEX_CONF_STREAM=1` it also owns the UTF-8 record buffer.
 - Supply UTF-8 bytes and explicit byte lengths. The C API accepts embedded
   U+0000. A dot consumes one Unicode scalar, including LF. `😀` takes one dot,
   `e` followed by U+0301 takes two. There is no normalization.
-- By default the entire record must match. Pass `REGEX_SEARCH` to
+- By default the entire record must match. With Thompson or backtracking
+  pass `REGEX_SEARCH` to
   `regex_init` for a leftmost search. Earlier alternatives take precedence,
   and `?`, `*` and `+` are greedy. `^` and `$` refer to the record boundaries.
 - Use literals, escaped punctuation, `\n`, `\r`, `\t`, grouping, `|`,
@@ -152,18 +221,22 @@ library and sketch translation unit. Some flags change structure layouts.
 
 | `REGEX_CONF_` suffix | Default with regex enabled | Effect |
 |---|---|---|
+| `DFA` | 0 | Select generated version 2 tables and boolean whole-record matching |
+| `DFA_SPARSE` | 1 | Allow sorted scalar boundaries in DFA programs |
 | `BACKTRACK` | 0 | Select the bounded backtracking executor |
 | `BACKREF` | 1 for backtracking with capture slots, otherwise 0 | Compile and execute numbered references |
-| `COMPILE` | 0 on AVR, 1 elsewhere | Runtime parser and caller-provided compiler stack |
-| `MAX_STATES` | 32 on AVR, 128 elsewhere | Program limit from 1 to 255 and size of the visited bitset |
+| `COMPILE` | 0 on AVR and for DFA, 1 elsewhere | Runtime parser and caller-provided compiler stack |
+| `MAX_STATES` | 32 on AVR, 128 elsewhere | Program limit from 1 to 255. Also sizes the visited bitset for version 1. |
 | `DEPTH` | 8 | Runtime compiler nesting limit |
 | `CLASSES`, `ALTERNATION`, `REPEAT` | 1 each | Class and range tests, alternatives, greedy repeats |
 | `NAMED` | 0 | Requires classes. `\d` uses ASCII digits, `\w` uses those digits, underscore and `rune32_isalpha`, `\s` uses `rune32_isspace`. Uppercase escapes complement them. |
 | `IGNORECASE` | 0 | Allows `REGEX_ICASE` using simple rune case mappings |
-| `SEARCH`, `STREAM` | 1 each | Search and incremental feed/finish APIs |
-| `CAPTURES` | 0 for Thompson, 1 for backtracking | Maximum saved groups per path, up to 127 |
+| `SEARCH`, `STREAM` | 1 each, `SEARCH` off for DFA | Search and incremental feed/finish APIs |
+| `CAPTURES` | 1 for backtracking, otherwise 0 | Maximum saved groups per path, up to 127 |
 | `SPANS` | 1 when captures are enabled, otherwise 0 | Whole-match offsets, required for groups |
 
+Class, alternation and repeat switches control version 1 instructions.
+In version 2 the host has already converted those operations to transitions.
 `PROTODUINO_UNICODE_LEVEL` controls classification and case tables.
 Level 0 supplies ASCII predicates. Level 2 supplies the existing BMP tables.
 Literals and explicit ranges support all Unicode scalars at either level.
@@ -182,11 +255,11 @@ The AVR sketch builder skips the library on ATtiny.
 Keep the wire format UTF-8. [utf8_feed_t](../src/lib/text/utf8_feed.h)
 holds one `rune32_t` accumulator and continuation bounds. The matcher can
 release the first two bytes of a four-byte scalar before the others arrive.
-Neither executor keeps a pointer into the pipe or builds a decoded text
-array. Thompson matching consumes the borrowed bytes directly.
+No executor keeps a pointer into the pipe or builds a decoded text
+array. Thompson and DFA matching consume the borrowed bytes directly.
 Backtracking validates and retains a single UTF-8 record during `regex_feed`
 and runs the search during `regex_finish`. Synchronous `regex_match`
-borrows the original buffer directly on both engines. For synchronous
+borrows the original buffer directly on all three engines. For synchronous
 backtracking only, use `REGEX_CONF_STREAM=0` to omit the record storage.
 
 1. Initialize once. For the next record call `regex_reset`.
@@ -198,12 +271,15 @@ backtracking only, use `REGEX_CONF_STREAM=0` to omit the record storage.
    boundary call `regex_finish(&m, &budget)` after supplying the last byte.
    Repeat finish on yield. A chunk boundary never implies `$`.
 4. Handle a terminal result or error, read any spans, then reset.
-   The Thompson limit is `UINT32_MAX - 1` bytes. The backtracker uses
+   Thompson and DFA accept up to `UINT32_MAX - 1` bytes. The backtracker uses
    `REGEX_CONF_BACKTRACK_BYTES`.
 
 Each unit pays for a byte, an instruction, a range test or a path-selection
-step. The cost of a unit varies with the configuration. The synchronous
-`regex_match` convenience call runs to completion.
+step. The [DFA](../src/lib/text/regex/dfa.h) charges one unit per byte,
+per sparse boundary comparison, per transition and for the final EOF
+test. A yield after the final byte may still leave a transition pending.
+`regex_finish` resumes that work. The cost of a unit varies with the
+configuration. The synchronous `regex_match` call runs to completion.
 
 [Example 34](../examples/4-modules/34-regex/34-regex.ino) connects
 `serial:0 | regex | serial:0`. The module needs `PROCESS_CONF_PIPELINES`
@@ -245,20 +321,31 @@ bash tools/build_sketch.sh atmega328p 16000000 examples/7-text-ui/28-regex-backt
 bash tools/build_rp2.sh rp2040 examples/4-modules/34-regex/34-regex.ino -DREGEX_CONF_ENABLED=1 -DPROCESS_CONF_CORES=2
 tools/test_regex.sh
 tools/test_regex.sh avr rp2
+tools/test_regex_bench.sh avr rp2
 ```
 
-The host checks need a C compiler and Bash. Run
-`python3 tools/tests/regex_reference.py --backrefs` for 9,600 comparisons
-with Python's `re`, including capture offsets. With `google-re2` installed,
-omit `--backrefs` to also compare both executors with RE2 on 90,000
-cases each. That comparison raises the backtracker's limits to 256 frames
-and 4,000,000 steps. The C suite checks exhaustion separately with small
+The host checks need a C compiler and Bash. Two independent checks
+use Python's standard `re` module.
+
+```sh
+python3 tools/tests/regex_reference.py --dfa
+python3 tools/tests/regex_reference.py --backrefs
+```
+
+The first compares whole-record results for 100,123 inputs, including
+NUL and Unicode scalars where the direct and sparse maps meet. The
+second checks 9,600 backreference cases including capture offsets.
+With `google-re2` installed, omit the option to run both checks and
+compare Thompson and backtracking with RE2 on 90,000 cases each.
+That comparison raises the backtracker's limits to 256 frames and
+4,000,000 steps. The C suite checks exhaustion separately with small
 budgets and one-unit turns. The optional target suites use
 `PROTOSIM` (default `../protosim/bin/protosim`), avr-gcc for AVR, and
 `PICO_SDK_PATH`, CMake and arm-none-eabi-gcc for RP2. The AVR tests also
 place a program at flash address `0x11000` on the ATmega2560.
 
-Whole-sketch measurements with AVR GCC 15.3 and Arm GCC 14.2, Pico SDK 2.2.
+The following whole-sketch measurements predate optimization order 08.
+They used AVR GCC 15.3 and Arm GCC 14.2, Pico SDK 2.2.
 The rich configuration enables runtime compilation, four capture slots,
 named classes and case mapping. The serial tests enable `IPC_CONF_FAST_BYTE`.
 Example 28 uses one capture and the default backtracking limits except
@@ -295,22 +382,21 @@ Physical board timing and worst-case stack use still require measurement.
 
 ## Campaign for a generated DFA
 
-**Router.** Keep the NFA for dynamic patterns, captures and search.
-Add a host-only generation mode for fixed, whole-record boolean matching.
-Use the same UTF-8 decoder, record framing, statuses and budget contract.
-This campaign describes future work.
+**Router.** All four gates passed in simulation under
+[optimization order 08](optimization-campaign.md#generated-dfa-and-interrupt-polls).
+Keep Thompson as the default. Choose the DFA for fixed boolean patterns
+that fit the project's limits.
 
 For `^T=-?[0-9]+°C$`, subset construction gives eight reachable states
 including the dead state. Seven input classes distinguish `T`, `=`, `-`,
-digits, `°`, `C` and everything else. A dense byte table takes 56 bytes
-before classification, header and acceptance data. Recognition needs one
-state index in place of the 22-byte active lists. A single table transition
-per scalar could help sustained throughput. Measure classification and
-flash access costs along with the transition.
+digits, `°`, `C` and everything else. The [version 2 layout](../src/lib/text/regex/internal.h)
+takes eight header bytes, one byte per direct map entry, 56 transition
+bytes, four bytes per sparse boundary and one byte for the EOF bitmap.
+Each stream tracks one state index in place of two active lists.
 
-| Work order | Depends on | Acceptance gate |
+| Work order | Depends on | Verified gate |
 |---|---|---|
-| 01 · Host generation | Existing validated NFA | Add `tools/regexc --dfa`. Partition scalar ranges, merge equivalent columns, compute reachable subsets and handle start and EOF explicitly. Reject unsupported features. Cap both states and total output bytes with a diagnostic. |
-| 02 · Flash executor | 01 | Emit a distinct versioned format and read-only tables. Select the driver at build time. Share the decoder and pipe adapter. A DFA-only link has no parser, NFA interpreter or thread lists. |
-| 03 · Equivalence | 02 | Compare both engines on every split, one-unit budgets, empty records, anchors, malformed suffixes and supplementary scalars. Require identical statuses and consumed prefixes at record boundaries. |
-| 04 · Target decision | 03 | Compare flash, stack, per-stream RAM and cycles per record on both AVRs and RP. Use a generated DFA only where the measured tradeoff warrants it. Keep the NFA available when generation exceeds a project's cap. |
+| 01 · Host generation | Existing validated NFA | `tools/regexc --dfa` merges equivalent columns across reachable states, treats start and EOF separately, and rejects unsupported features and excess states or bytes. |
+| 02 · Flash executor | 01 | The version 2 reader shares the decoder and pipe adapter. The DFA build omits the parser, NFA interpreter and thread lists. AVR tests include a table at `0x11000`. |
+| 03 · Equivalence | 02 | [Differential tests](../tools/tests/regex_dfa.c) agree on statuses and consumed prefixes across 48,682 splits with one-unit budgets, including empty records, malformed suffixes and supplementary scalars. |
+| 04 · Target decision | 03 | [Measurements](optimization-campaign.md#generated-dfa-and-interrupt-polls) cover both AVRs and RP chips. Direct lookup saved time and per-stream RAM on all four. Keeping sparse lookup available increased total flash on RP for this pattern. |

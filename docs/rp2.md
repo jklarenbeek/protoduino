@@ -59,13 +59,13 @@ mark. See the [measurements](optimization-campaign.md#heap-gap-and-module-budget
 | Idle: `PROCESS_SLEEP_WAIT` | tested: the shell is asleep 99.7% | builds | WFE until an interrupt, an event or an alarm at the next tick; `process_poll()` and `process_post()` send an event (SEV), which is latched |
 | Idle: `PROCESS_SLEEP_DEEP` | not ported | not ported | dormant needs the clocks set up again after the wake, and cannot be tested in protosim: the build stops with an error |
 | `TICK_SOURCE_WATCHDOG` | not ported | not ported | an AVR's watchdog interrupt: the build stops with an error |
-| UART 0 and 1, `sys/serial`, the serial process | tested: receive, receive timeout, and the transmit FIFO refilled in the interrupt (protosim sends at the baud rate through a FIFO of 32 bytes) | builds | the PL011 with its interrupts; `tx_enable_int()` fills the FIFO, the transmit interrupt refills it; `flush()` only enables it |
+| UART 0 and 1, `sys/serial`, the serial process | UART0 RX, timeout and TX tested | UART0 shell and tick-free TX tested | The PL011 interrupt refills the 32-byte FIFO. A pending TX pipe wakes the device when the software ring drains. |
 | utf8, mcurses, ANSI parser, TUI | tested | builds | portable; `PROGMEM` and `pgm_read_*` are plain reads (`cc.h`) |
-| Shell, monitor | tested over the pseudo terminal | shell prompt only | portable |
+| Shell, monitor | tested over the pseudo terminal | shell prompt and `ps` tested | portable |
 | Modules ticker, upper, smooth, limit, curve | tested | builds | portable |
 | blink | tested | builds | a GPIO, GP25 by default (`BLINK_CONF_GPIO`) |
 | sense, vcc | tested with `--adc` | builds | the ADC: inputs 0 to 3 on GP26 to GP29, 4 the temperature sensor; the supply is VSYS / 3 on GP29 of a Pico board |
-| Both cores: a scheduler on each | tested: nine interleavings, the shell across cores | builds | `PROCESS_CONF_CORES 2`; mailboxes, pipes and pools that hold across cores (below) |
+| A scheduler on each core | Nine interleavings and shell tested | Mailbox reuse and shared pool tested | Enable `PROCESS_CONF_CORES 2` across the build. |
 | Settings (EEPROM) | not ported | not ported | there is no EEPROM; a flash sector would do, when something on the RP2040 needs it |
 | Flash loader, slots, bootrom, ELF modules | not ported | not ported | they write AVR flash and relocate AVR code |
 | Port (`mod/port.h`) | not ported | not ported | its requests carry 16-bit addresses |
@@ -78,12 +78,24 @@ mark. See the [measurements](optimization-campaign.md#heap-gap-and-module-budget
 TUI and both multicore examples for this target. `bash tools/test_utf8.sh rp2`
 also runs the text fixtures on the Cortex-M33. Use a Protosim build with
 the Thumb return and paired-store fixes. `bash tools/test_process_lifecycle.sh rp2`
-checks the single-core scheduler and [pipe transfers](optimization-campaign.md#pipe-and-port-measurements)
-on both chips. The RP2350 passes those checks on Linux and Windows under
-Wine. On both hosts `40-shell` prints its prompt but does not answer `ps`.
-Use the RP2040 for interactive shell tests.
-Timer alarms, GPIO outputs and core 1 remain open (finding BR16 in
-Protosim's report).
+checks the single-core scheduler, [pipe transfers](optimization-campaign.md#pipe-and-port-measurements)
+and dual-core mailbox reuse on both chips. With Protosim 08c, `40-shell`
+answers `ps` on both chips under Linux and Windows under Wine. Use
+Protosim `1ae51bb` or later for the RP2350
+[pool stress test](optimization-campaign.md#rp2350-pool-stress-test).
+It models competing exclusive byte stores in SRAM.
+
+For the [display tests](optimization-campaign.md#rp2350-terminal-rendering)
+use a Protosim build that passes the RP2350 `halfword_multiply.elf` and
+`layout_ops.elf` probes. Run `bash tools/test_tui.sh rp2` to compare
+all eleven screens against full redraws and check that both chips send
+the same bytes in each mode.
+
+Run `bash tools/test_serial_tx.sh rp2` to check a slow UART with no
+tick. Both targets drain the entire burst and return to sleep. For
+[timing measurements](optimization-campaign.md#rp2-serial-recheck)
+use a Protosim build that passes `uart_tx_irq.elf` on both chips.
+Older builds can repeatedly enter the handler with a full FIFO.
 
 ## Windows UART
 
@@ -129,44 +141,61 @@ void loop1(void)  { process_loop(); }
   during the write and uses SEV to wake a core waiting in WFE. Each
   `process_run()` reads up to the head it saw on entry, so a busy sender
   cannot hold up local polls and events indefinitely. An event for a
-  live process waits if its local queue is full. A poll that encounters a
-  full mailbox increments a counter that requests a poll of all processes.
-  The default `PROCESS_CONF_MAILBOX_SIZE` of 16 provides 15 usable slots.
-- **`process_destroy()`, `process_pause()` and `process_resume()`** also
-  use this mailbox. Once the owner accepts a destroy request, it schedules
-  [cleanup](scheduler.md#65-process_destroy) locally, even with no tick.
-  A full mailbox can drop a remote destroy request and the caller receives
-  no acknowledgement. Coordinate with senders and wait for the owner to
-  finish cleanup and drain outstanding requests before reusing storage.
+  live process waits if its local queue is full. A full mailbox rejects
+  a post with `0`. Its default 16 entries provide 15 usable slots.
+  RP2 allocates only the two directions that carry traffic. Configure
+  `PROCESS_CONF_MAILBOX_SIZE` from 1 to 256, allowing one extra slot
+  beyond the number of messages that need to wait.
+- **Polls and destruction under pressure.** When the ring is full,
+  `process_poll()` and `process_destroy()` set separate request bytes in
+  the target process. The owner checks these on the next pass, even if an
+  older event is blocked. Repeated requests coalesce and destruction wins
+  over a poll. Only the addressed process is affected. Pause, resume and
+  connection requests still require a free entry.
+- **Storage reuse.** Before checking a destination, the sender announces
+  its address until it has finished publishing. During [cleanup](scheduler.md#65-process_destroy)
+  the owner closes the destination. If a send to it is in flight, release
+  waits for another turn without spinning or running cleanup again.
+  The owner cancels every queued operation for that address up to the
+  observed mailbox head with interrupts enabled. The sender does constant
+  work even in an ISR.
+- **Caller ownership.** Stop new sends, detach external wake callbacks
+  and wait for the owner to report `PROCESS_STATE_NONE` before recycling
+  storage. A saved raw pointer used after reuse names the new instance.
+  The scheduler discards cancelled messages without freeing their payloads.
+  Keep pointed-to data and pipes alive while in use and arrange reclamation
+  with the receiver.
 - **A broadcast** (`process_post(NULL, ...)`) reaches the processes of the
   core that posts it: each core has its own tick.
 - **`process_next()`, `process_lookup()` and `process_reader()`** see the
   processes of both cores: `ps` in the shell lists them all.
-- **Pipes** may have writers on both cores (the shell and a module both write
-  to the serial line), and **pools** are taken from on one core and given back
-  on the other: both take the hardware spinlock 15 of the SIO with interrupts
-  off (`CC_ATOMIC_SHARED()`), with a memory barrier before an index is
-  published.
+- **Pipes and pools** use `CC_ATOMIC_SHARED()` to disable interrupts on
+  the calling core and acquire the SDK's `PICO_SPINLOCK_ID_OS2` lock
+  (default 15). The SDK uses the SIO on RP2040 and a byte in memory on
+  RP2350. A memory barrier precedes publication of an index.
 - **The log** (`process_warn()` and the rest) is kept per core.
 - **`process_connect()` and `process_disconnect()`** for a process of the
-  other core go through the mailbox as well: the bits of a process (its
-  state, its poll, whether it has pipes) share one byte, and only its own
-  core writes them. The shell's `join` and `unjoin` work across cores so.
+  other core also go through the mailbox. Only the owner applies pipe
+  changes. For device input, it installs the wake target on delivery.
+  A rejected or cancelled request leaves the previous wake target intact.
 - **The shell's `run`** starts a module on the shell's core; a sketch puts a
   module on core 1 by starting it in `setup1()`.
+- **A remote `write`** queues the shell's reply and prompt together
+  with the complete input to the other core. If either pipe lacks
+  room for its part, the shell answers `?` and sends no input. The
+  reply needs eight free bytes and `upper` accepts up to seven input
+  bytes when empty. See [paired writes](ipc.md#publishing-to-two-pipes-together).
 - `PROCESS_CONF_CORES` must be the same in every file of the build: set it
   in `src/protoduino-config.h` or as a build flag (`-DPROCESS_CONF_CORES=2`),
   not in the sketch alone. With one core, an AVR build is byte for byte the
   same as without this code.
 
-**Tested** in protosim: `examples/8-multicore/61-cross-core` sends 3000
+**Tested on simulated RP2040.** The `examples/8-multicore/61-cross-core` sketch sends 3000
 numbers from core 0 to core 1 as events and as messages from a pool of four,
 and core 1 sends each back through a pipe, under nine orders of the two
-cores (`--core-skew`: n steps of core 0, then m of core 1, from 64:1 to
-1:64); every count and sum is right. `60-two-cores` runs the shell's steps
-of `40-shell` with the modules on core 1. Two cores that run at the very
-same moment, as on a chip, protosim does not show: what such a race would
-break is guarded by the barriers and the spinlock, not tested.
+cores. The `--core-skew` ratios range from 64:1 to 1:64. Every count and
+sum is right. `60-two-cores` runs the shell's steps of `40-shell` with
+the modules on core 1. Simultaneous execution still needs a board test.
 
 Found by the orders: a process that waits for room in a pipe with
 `PROCESS_WAIT_EVENT()` takes the next event and loses it. The sink of the

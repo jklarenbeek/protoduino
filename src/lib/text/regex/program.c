@@ -1,6 +1,50 @@
 #include "internal.h"
 #if REGEX_CONF_ENABLED
 
+#if REGEX_CONF_DFA
+static regex_status_t validate(regex_program_t *p, size_t size)
+{
+    if (size < RX_HEADER || rx_read(p, 0) != 'R' || rx_read(p, 1) != 'X' ||
+        rx_read(p, 2) != RX_DFA_VERSION) return REGEX_BAD_PROGRAM;
+
+    p->states = rx_read(p, 3);
+    p->columns = rx_read(p, 4);
+    p->prefix = rx_read(p, 5);
+    uint16_t boundaries = rx_read(p, 6) | ((uint16_t)rx_read(p, 7) << 8);
+    /* Check full-width lengths before using 16-bit offsets on AVR. */
+    uint32_t matrix_end = RX_HEADER + p->prefix + (uint32_t)p->states * p->columns;
+    uint32_t required = matrix_end + (uint32_t)boundaries * RX_BOUNDARY + rx_accept_bytes(p->states);
+    if (!p->states || !p->columns || required > UINT16_MAX || required != size)
+        return REGEX_BAD_PROGRAM;
+#if REGEX_CONF_MAX_STATES < 255
+    if (p->states > REGEX_CONF_MAX_STATES) return REGEX_LIMIT;
+#endif
+#if REGEX_CONF_DFA_SPARSE
+    p->boundaries = boundaries;
+#else
+    if (boundaries) return REGEX_UNSUPPORTED;
+#endif
+    uint16_t at = RX_HEADER;
+    for (; at < RX_HEADER + p->prefix; ++at)
+        if (rx_read(p, at) >= p->columns) return REGEX_BAD_PROGRAM;
+    for (; at < (uint16_t)matrix_end; ++at)
+        if (rx_read(p, at) >= p->states) return REGEX_BAD_PROGRAM;
+
+#if REGEX_CONF_DFA_SPARSE
+    rune32_t last = p->prefix;
+    for (uint16_t i = 0; i < boundaries; ++i, at += RX_BOUNDARY) {
+        rune32_t r = rx_value(p, at);
+        if (r <= last || !rune32_isvalid(r) || rx_read(p, at + 3) >= p->columns)
+            return REGEX_BAD_PROGRAM;
+        last = r;
+    }
+#endif
+    uint8_t bits = p->states & 7;
+    if (bits && rx_read(p, size - 1) >> bits) return REGEX_BAD_PROGRAM;
+    p->size = (uint16_t)size;
+    return REGEX_OK;
+}
+#else
 /* Validate once before publishing a program. Never trust a feature mask
  * to justify executing a disabled opcode. */
 static regex_status_t validate(regex_program_t *p, size_t size)
@@ -87,6 +131,7 @@ static regex_status_t validate(regex_program_t *p, size_t size)
     p->size = (uint16_t)size;
     return REGEX_OK;
 }
+#endif
 
 regex_status_t regex_open(regex_program_t *p, const uint8_t *bytes, size_t size)
 {

@@ -1,7 +1,7 @@
-"""Differential checks for both executors and for backreferences.
+"""Differential checks for the three regex executors.
 
-Use --backrefs for Python's standard re module alone. The shared dialect
-also uses the optional google-re2 package. Both checks need a C compiler.
+Use --backrefs or --dfa with Python's standard re module alone. The full
+run also uses the optional google-re2 package. All checks need a C compiler.
 """
 import ctypes
 import os
@@ -14,7 +14,6 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 ENGINE = ROOT / "src/lib/text/regex"
-RNG = random.Random(123)
 PROBE = r"""
 #include <lib/text/regex/regex.h>
 #include <string.h>
@@ -43,17 +42,28 @@ int probe(const char *pattern, const char *input, int search, uint32_t *offsets)
 """
 
 
-def pattern(depth):
+def pattern(depth, rng):
     alternatives = []
-    for _ in range(RNG.randint(1, 2)):
+    for _ in range(rng.randint(1, 2)):
         sequence = ""
-        for _ in range(RNG.randint(0, 3)):
-            atom = RNG.choice(["a", "b", "[ab]", "[😀b]", "[^a]", ".", "é", "😊", "[a-c]"])
-            if depth and RNG.random() < 0.30:
-                atom = "(" + pattern(depth - 1) + ")"
-            sequence += atom + RNG.choice(["", "", "?", "+", "*"])
+        for _ in range(rng.randint(0, 3)):
+            atom = rng.choice(["a", "b", "[ab]", "[😀b]", "[^a]", ".", "é", "😊", "[a-c]"])
+            if depth and rng.random() < 0.30:
+                atom = "(" + pattern(depth - 1, rng) + ")"
+            sequence += atom + rng.choice(["", "", "?", "+", "*"])
         alternatives.append(sequence)
     return "|".join(alternatives)
+
+
+def cases():
+    rng = random.Random(123)
+    for _ in range(3000):
+        expr = pattern(2, rng)
+        if rng.random() < 0.2:
+            expr = "^" + expr
+        if rng.random() < 0.15:
+            expr += "$"
+        yield expr, ["".join(rng.choices("aaabbc😊é😀", k=rng.randrange(8))) for _ in range(15)]
 
 
 def check(probe, expr, text, search, expected):
@@ -68,15 +78,10 @@ def check(probe, expr, text, search, expected):
 def compare(probes):
     import re2
     count = 0
-    for _ in range(3000):
-        expr = pattern(2)
-        if RNG.random() < 0.2:
-            expr = "^" + expr
-        if RNG.random() < 0.15:
-            expr += "$"
+    for expr, samples in cases():
         reference = re2.compile(expr.encode())
-        for _ in range(15):
-            text = "".join(RNG.choices("aaabbc😊é😀", k=RNG.randrange(8))).encode()
+        for sample in samples:
+            text = sample.encode()
             for search in (False, True):
                 match = (reference.search if search else reference.fullmatch)(text)
                 expected = tuple(match.span(i) for i in range(reference.groups + 1)) if match else ()
@@ -125,11 +130,85 @@ def build(folder, backtrack):
     return probe
 
 
+def dfa(folder):
+    # Keep the host generator and the target reader in separate libraries.
+    # Only the serialized program crosses their configuration boundary.
+    def library(name, code, *sources):
+        path = Path(folder) / (name + ".so")
+        subprocess.run([
+            os.environ.get("CC", "cc"), "-std=c11", "-O2", "-shared", "-fPIC",
+            "-I", ROOT / "src", "-I", ROOT / "tools", "-DREGEX_CONF_ENABLED=1",
+            "-DREGEX_CONF_MAX_STATES=255", *sources, ENGINE / "program.c",
+            "-x", "c", "-", "-o", path,
+        ], check=True, input=code, text=True)
+        return ctypes.CDLL(str(path))
+
+    generate = library("generate", r"""
+#include "regex_dfa.h"
+#include <string.h>
+int generate(uint8_t *table, const char *expr, unsigned cap) {
+    uint8_t bytes[4096];
+    regex_compiler_t compiler;
+    regex_program_t program;
+    size_t size;
+    if (regex_compile(&compiler, &program, bytes, sizeof(bytes),
+                      expr, strlen(expr), 0) != REGEX_OK) return -1;
+    if (regex_generate_dfa(&program, table, 255, cap, &size)) return 0;
+    return (int)size;
+}
+""", ROOT / "tools/regex_dfa.c", ENGINE / "compile.c").generate
+    generate.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint]
+    match = library("dfa", r"""
+#include <lib/text/regex/regex.h>
+int fullmatch(const uint8_t *table, size_t size, const char *text, size_t length) {
+    regex_program_t program;
+    regex_t m;
+    if (regex_open(&program, table, size) != REGEX_OK ||
+        regex_init(&m, &program, NULL, 0, 0) != REGEX_OK) return -1;
+    regex_status_t s = regex_match(&m, text, length);
+    return s == REGEX_MATCH ? 1 : s == REGEX_NO_MATCH ? 0 : -1;
+}
+""", "-DREGEX_CONF_DFA=1", ENGINE / "execute.c").fullmatch
+    match.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t]
+    table = ctypes.create_string_buffer(65535)
+
+    def compare_table(expr, samples, caps=(65535,)):
+        reference = re.compile(expr, re.DOTALL)
+        count = 0
+        for cap in caps:
+            size = generate(table, expr.encode(), cap)
+            if size == 0 and not count and cap < 65535:
+                continue  # The smallest caps may not fit even a fully sparse map.
+            if not 0 < size <= cap:
+                raise AssertionError((expr, cap, size))
+            for sample in samples:
+                text = sample.encode()
+                actual = match(table, size, text, len(text))
+                if actual != int(reference.fullmatch(sample) is not None):
+                    raise AssertionError((expr, cap, sample, actual))
+                count += 1
+        return count
+
+    count = sum(compare_table(expr, samples) for expr, samples in cases())
+    # Change the byte cap to move the split between direct and sparse maps.
+    caps = (20, 32, 48, 64, 96, 128, 160, 192, 226, 240, 255, 256, 274, 300, 65535)
+    samples = list(map(chr, range(260))) + list(
+        "\u07ff\u0800\ud7fe\ud7ff\ue000\ue001❤\uffff\U00010000🍀😀🙏🙐🚗🚘\U0010fffe\U0010ffff")
+    for expr in (".", "[^-ÿ]", "[^ÿ-Ā]", "[\x7f-ÿ]", "[\x7f-Ā]", "[À-ö❤🙏-🚗]",
+                 "[^aÿ🍀]", "[^😀-🙏é]*", "([😀-🙏]|[a-z])+", "(.|a)*", "[\ud7ff-\ue000]",
+                 "[^\U0010ffff]+", "(\U0010ffff|😀|.)*", "[\x01-ÿ]"):
+        count += compare_table(expr, samples, caps)
+    print(f"PASS {count} Python DFA comparisons including scalar boundaries and NUL")
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] not in ([], ["--backrefs"]):
-        sys.exit("usage: regex_reference.py [--backrefs]")
+    if sys.argv[1:] not in ([], ["--backrefs"], ["--dfa"]):
+        sys.exit("usage: regex_reference.py [--backrefs | --dfa]")
     with tempfile.TemporaryDirectory() as folder:
-        bt = build(folder, True)
-        backrefs(bt)
+        if sys.argv[1:] != ["--backrefs"]:
+            dfa(folder)
+        if sys.argv[1:] != ["--dfa"]:
+            bt = build(folder, True)
+            backrefs(bt)
         if not sys.argv[1:]:
             compare((build(folder, False), bt))

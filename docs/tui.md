@@ -13,6 +13,8 @@
 > validated head-less under protosim, and the tests of
 > [`examples/7-text-ui/25-tui-robust`](../examples/7-text-ui/25-tui-robust/25-tui-robust.ino).
 > Both build for an Arduino Uno with the default sizes.
+> The [optional screen buffer](#76-optional-screen-diffs) supports wide
+> text and smaller updates on the Mega, RP2040 and RP2350.
 >
 > **API note.** The declarative macros take **pointers to config structs**,
 > built as compound literals — there is no `TUI_LAYOUT()`/`TUI_STYLE()`
@@ -35,7 +37,7 @@
 4. [Layout System](#4-layout-system)
 5. [Styling](#5-styling)
 6. [Scroll Buffers](#6-scroll-buffers)
-7. [Damage Tracking](#7-damage-tracking)
+7. [Damage Tracking](#7-damage-tracking) and [Optional Screen Diffs](#76-optional-screen-diffs)
 8. [Memory Budget](#8-memory-budget)
 9. [Integration with Protoduino Processes](#9-integration-with-protoduino-processes)
 10. [API Reference](#10-api-reference)
@@ -617,6 +619,76 @@ Use after terminal resize, reconnect, or recovery from an error condition.
 
 ---
 
+### 7.6 Optional screen diffs
+
+Use the default `TUI_RENDER_DAMAGE` on small boards and when frames
+usually stay unchanged. Choose `-DTUI_RENDER_MODE=TUI_RENDER_BUFFERED`
+for a UART-limited screen with frequent small edits or overlapping
+elements. Apply the flag to the sketch **and the library**. The layout
+and renderer must agree on column widths. With the Arduino CLI, include
+the flag in `build.extra_flags`. Use the usual declaration macros and
+`tui_compute_layout()` in both modes.
+
+The [22-tui-render example](../examples/7-text-ui/22-tui-render/22-tui-render.ino)
+shows both paths. In a buffered sketch, allocate the following state
+in place of the render queue. Initialize once for a 12-row, 40-column
+layout and matching mcurses terminal.
+
+```c
+#include <lib/tui/tui.h>
+
+static tui_cell_t cells[TUI_SCREEN_CELLS(12, 40)];
+static tui_screen_t screen;
+
+bool display_init(void)
+{
+    return tui_screen_init(&screen, cells, sizeof(cells) / sizeof(cells[0]), 12, 40);
+}
+```
+
+After computing layout, call `tui_screen_step(&screen, &tui, &scr)`
+once per scheduler turn. It handles at most one row. Keep the tree,
+text pointers, text bytes and scroll buffers stable through the frame.
+Use one writer for the terminal. The screen holds no pointers into
+previous frames.
+
+| Result | Application action |
+|---|---|
+| `TUI_SCREEN_MORE` | Schedule another turn and yield. |
+| `TUI_SCREEN_WAIT_TX` | Let the transport drain the pipe. Resume on a TX-space notification or timer. |
+| `TUI_SCREEN_DONE` | The frame is queued. The application can now change its inputs. |
+| `TUI_SCREEN_ERROR` | Check dimensions, TX capacity and `scr.tx_dropped`. Repair the transport, acknowledge lost bytes by clearing the counter and start a fresh frame. |
+
+With asynchronous TX, size the ring for at least
+`33 + TUI_SCREEN_GLYPH_BYTES` bytes to fit the worst-case cursor move,
+style, one glyph and the unused ring slot. Smaller rings can use a
+progress-making `mcurses_set_drain()` hook. The hook runs synchronously
+and adds its own latency. The example uses a blocking drain for reliable
+captures. After outside edits or a terminal reset, call
+`tui_screen_invalidate(&screen)` for a complete repaint. Reinitialize
+with matching storage on resize.
+
+**Storage.** The default cell stores four UTF-8 bytes and a 16-bit
+attribute. One saved screen plus a scratch row costs
+`(rows + 1) * cols * sizeof(tui_cell_t)`. That is 3,120 bytes at 40×12
+or 12,000 bytes at 80×24, plus `tui_screen_t`. The first paint writes
+every cell. Later frames compare the final row after backgrounds, borders,
+labels and scroll lines have been composed. Short unchanged ASCII gaps
+can cost less to resend than a cursor move. Even a clean frame requires
+comparison work. See the [measured tradeoffs](optimization-campaign.md#09-optional-screen-diffs).
+
+**UTF-8.** `tui_screen_width(text, bytes, in_flash)` and painting share
+one bounded decoder. It stops before malformed or incomplete sequences
+and terminal controls. A two-column glyph that would cross the edge is
+omitted whole. The compact width rules cover common CJK and full-width
+forms, Hangul syllables and pictographs in U+1F300–U+1FAFF. Box drawing
+uses one column. Combining marks and variation selectors attach to the
+preceding base when the entire mark fits. A leading or excess mark is
+omitted. Increase `TUI_SCREEN_GLYPH_BYTES` across the build for longer
+sequences. Fonts, ambiguous widths, joined emoji and complex scripts can
+differ between terminals. The default renderer retains its original
+one-column-per-rune behavior.
+
 ## 8. Memory Budget
 
 ### 8.1 Per-element cost
@@ -921,11 +993,13 @@ not one per character. The example frame of `22-tui-render` (12 × 40, a
 bordered body) is 1,943 bytes; with a cursor move per border glyph it was
 2,512.
 
-`tools/test_tui.sh` builds `22-tui-render` twice, as it is and redrawing
-everything in every frame, runs both in protosim and compares each screen
-cell for cell (`tools/vt-compare.mjs`), with byte budgets for the frames that
-change little. It then runs the checks of `25-tui-robust`.
+`bash tools/test_tui.sh` runs host checks and AVR captures.
+`bash tools/test_tui.sh avr rp2` also compares RP2040 and RP2350 with
+the Pico SDK and an [updated Protosim](optimization-campaign.md#rp2350-terminal-rendering).
+The suite compares all eleven screens and their attributes to full redraws,
+enforces UART byte budgets, runs `25-tui-robust` and times both renderers.
+Use `SANITIZE=1 bash tools/test_tui.sh host` for the host checks alone.
 
 ---
 
-*Protoduino TUI Library · Developer Reference · Option B: Damage-Tracked Pipeline*
+*Protoduino TUI Library · Developer Reference · Damage Tracking and Optional Screen Diffs*

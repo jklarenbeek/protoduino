@@ -23,16 +23,626 @@ in a developer's checkout.
 | 05 | 03–04 | Verified in simulation | Resolve PD01 and PD02 in `src/sys/process.c`. Prove that a destroyed process reaches and repeats yielding cleanup without external traffic, and that unlinking one process cannot skip its successor during polling or broadcast. Test device lifetime, pool reuse, inboxes and cross-core destruction. |
 | 06 | 05 | Verified in simulation | Bound event latency under continuous polling (PD14). Measure work per scheduler turn and verify a re-polling process cannot starve a queued event. Include idle and cross-core checks before changing defaults. |
 | 07 | 03 | Verified in simulation | Complete PD09 for `free_mem`. Define a meaningful result for each supported target and test large gaps and unsupported heaps. Recheck RAM and stack budgets for module loading. Exclude fuse and EEPROM sections from sketch memory totals. |
-| 08 | 01, 06 | Ready | Follow the [generated DFA campaign](regex.md#campaign-for-a-generated-dfa). Retain UTF-8 in the pipe and compare flash, per-stream workspace and worst-case turn cost against the Thompson engine. |
-| 09 | 01, 06 | Ready | Evaluate optional screen diffs from the [TUI roadmap](tui-roadmap.md). Verify cell widths, partial UTF-8 at wraps, display equivalence and bytes sent. Existing sketches must still build without a screen buffer. |
+| 08 | 01, 06 | Verified in simulation | Follow the [generated DFA campaign](regex.md#campaign-for-a-generated-dfa). Retain UTF-8 in the pipe. Compare flash, per-stream RAM, work bounds and longest observed scheduler turns with Thompson. Check interrupt polls during dispatch. |
+| 09 | 01, 06 | Verified in simulation | Evaluate [optional screen diffs](#09-optional-screen-diffs) from the [TUI roadmap](tui-roadmap.md). Verify cell widths, partial UTF-8 at wraps, display equivalence and bytes sent. Existing sketches must still build without a screen buffer. |
 | 10 | 01–04 | Needs hardware | Compare simulator estimates to board counters on a larger AVR and RP2. Check RP2 concurrent execution, unaligned spans and UART latency under load. |
 | 11 | Protosim 03 | Verified under Wine | Connect the host tools over raw loopback TCP. Test binary frames, invalid endpoints and disconnects. Use `talk.mjs` to start `upper` on both the ATmega328P and RP2040 shell and check `HELLO`. |
-| 12 | 05–06 | Ready | Resolve PD03 and the rest of PD04. Exercise registration against a full ring, a pending broadcast and a poll before INIT. Check mailbox overflow and old remote mail across pool reuse and module unload. Require a defined startup result and no stale deliveries, with bounded work in interrupts. |
-| 13 | 06 | Ready | Recheck PD15 with more bytes than fit in the hardware serial TX ring, no tick and a slow consumer. Require exact output, continued event progress and sleep after draining. |
-| 14 | 05–06 | Ready | Recheck PD21. Reach a raised error handler with no external wake and no extra post from the application. Retain the loader workaround until the test passes. |
+| 12 | 05–06 | Verified in simulation | Resolve PD03 and PD04. Check [startup and reuse](#12-process-startup-and-mailbox-reuse) with full rings, pending broadcasts, early polls, remote mail and AVR module unloading. Keep ISR work bounded. |
+| 13 | 06 | Verified in simulation | Resolve PD15. Send a [burst larger than the serial TX ring](#13-serial-tx-without-a-tick) to a slow UART with no tick. Require exact output, continued event progress and sleep after draining. |
+| 13a | 12–13 | Verified in simulation | Keep the [remote shell reply](#13a-remote-shell-replies) together when the other core writes to the same terminal. Reject an oversized write without delivering a prefix. |
+| 14 | 05–06 | Verified in simulation | Resolve PD21. Reach a [deferred error handler](#14-deferred-process-errors) without an external wake or application post. Verify the loader still reports refused modules. |
 
-Take Protosim **05** next, then return to Protoduino **08**. Keep the
-remaining RP2350 shell and dashboard work in Protosim **08b–08c**.
+Protosim **08d–08e** restored all eleven [RP2350 frames](#rp2350-terminal-rendering).
+Take [TUI order 04](tui-roadmap.md#5-implementation-tasks) next. Measure
+idle frames on ATmega2560, RP2040 and RP2350. Then return to Protosim
+**08** for GPIO and PWM traces before the sleep checks in **08g**.
+
+The [library campaign](library-campaign.md) tracks new modules alongside
+these orders. Its [ADC measurements](library-campaign.md#01-evidence-12-december-2026)
+use the scheduler behavior verified in orders 05 and 06. Run
+`bash tools/test_adc.sh avr rp2` to repeat the checks.
+
+## 14 Deferred process errors
+
+On 13 December 2026 a process that called `PT_RAISE` with code 42
+during INIT saved the handler and immediately went idle on all four
+targets below. No tick or external event was available. Adding a manual
+poll reproduced the [loader](../src/mod/loader.h) workaround and let
+the handler run on the next pass. Without a finally block, rethrowing
+made the raw catch-all run twice, first for 42 and again for the
+cleanup code 255.
+
+The [process macros](../src/sys/process.h) now provide
+[`PROCESS_RAISE` and matching handlers](scheduler.md#56-deferred-errors).
+The raise requests one coalescing poll without allocating an event.
+`PROCESS_CATCHANY` excludes finalization. `PROCESS_SPAWN` requests a
+visit for a direct child's deferred error or a returned error being
+propagated to its parent. Ordinary child waits still sleep. Standalone
+protothreads keep their original scheduling rules.
+
+A trial check in every scheduler dispatch increased 512 ATmega328P
+polls from 6,812 to 7,196 µs and overflowed the ATtiny45 by 20 flash
+bytes. Keeping this work at the raise and spawn sites left the
+ordinary scheduler timings and image sizes unchanged. The ATtiny25,
+45 and 85 example images remained byte-identical. The loader adopted
+the shared macros after the no-traffic checks passed. Rethrowing its
+saved error reduced `42-shell-loader` from 8,696 to 8,688 flash bytes
+on ATmega328P and from 8,892 to 8,884 on ATmega2560. Static RAM stayed
+at 1,066 and 1,212 bytes respectively.
+
+The [firmware](../tools/tests/process_turns.ino) checks three calls per
+failure with `TEST_RAISE_TURNS=1`. INIT raises, the next poll catches
+and rethrows once, then cleanup runs once and the scheduler sleeps.
+The times sum the 192 calls, excluding registration. The results match
+the manual poll control in time, flash and static RAM. The last column
+comes from the separate default build with 512 turns of each kind.
+To reproduce the stall, substitute `PT_RAISE(&pt_process->pt, 42)`
+for `PROCESS_RAISE(42)` in the probe. For the control, request
+`process_poll(pt_process)` just before the raw raise. These are
+simulated µs and whole-sketch bytes with AVR GCC 15.3, Arm GNU 14.2,
+Pico SDK 2.2.0 and local Protosim including **08h**.
+
+| Target | 64 failures µs | Longest turn µs | Flash B | Static RAM B | Idle / poll / event µs |
+|---|---:|---:|---:|---:|---:|
+| ATmega328P | 2,868 | 20 | 2,468 | 128 | 1,640 / 6,812 / 8,156 |
+| ATmega2560 | 2,924 | 20 | 2,618 | 128 | 1,700 / 7,068 / 8,352 |
+| RP2040 | 341 | 2 | 9,372 | 1,652 | 168 / 811 / 1,028 |
+| RP2350 | 230 | 2 | 8,752 | 1,288 | 116 / 526 / 683 |
+
+Run the checks from the repository root with the toolchains on PATH
+and `PICO_SDK_PATH` set.
+
+```sh
+bash tools/test_process_lifecycle.sh avr rp2
+bash tools/test_process_storage.sh avr
+bash tools/test_systems.sh
+bash tools/test_loader_memory.sh
+bash tools/test_rp2.sh
+```
+
+The [host tests](../tools/tests/process_lifecycle.c) cover a single
+logger delivery, a full ring with another recipient making progress,
+cancellation before catch, child wait and rethrow, and cleanup without
+a finally block. The test runner now sets the actual depths for the
+255 and 256 slot cases. All 22 host checks passed with address and
+undefined-behavior sanitizers. Twelve extra `-O3 -flto` runs covered
+ring sizes 4, 7, 9, 16, 255 and 256 with private inboxes off and on.
+
+All 74 lifecycle, 6 storage, 33 AVR system, 3 loader memory and 39 RP2
+checks passed. Both ATmega systems reported the refused transfer and
+returned the line to the shell. The RP2040 display matched all eleven
+reference frames and passed 19 robustness checks. The RP2350 test ran
+the error probe and built the display demo. The [subsequent display
+test](#rp2350-terminal-rendering) ran the demo through its final frame.
+
+## 13 Serial TX without a tick
+
+On 13 December 2026 a single 80-byte write to the serial device pipe
+stopped at 63 bytes on all four targets. The 64-byte driver ring
+reserves one slot. The pipe still held 17 bytes, so it could never
+make another empty-to-nonempty transition on its own. The original
+PD15 report used a smaller ring and stopped at 15 bytes.
+
+The [serial device](../src/sys/process/serial_private.h) now borrows
+contiguous spans from the pipe and releases only the bytes the UART
+driver accepted. A visit can transfer at most the free space measured
+on entry. When bytes remain, the [driver](../src/sys/serial/serial_private_impl.h)
+temporarily redirects its existing TX callback and re-enables TX.
+The first empty result restores the ordinary callback and requests one
+device poll. This also handles a ring that drained before the callback
+was installed and the synchronous FIFO fill on RP2. The ISR neither
+copies pipe spans nor takes the IPC lock. A producer still has to
+retry any bytes its original pipe write could not enqueue.
+
+Run `bash tools/test_serial_tx.sh avr rp2` with Protosim `1ae51bb`.
+The [firmware](../tools/tests/serial_tx.ino) uses 9,600 baud, no tick
+and no RX traffic. The [test](../tools/test_serial_tx.sh) compares all
+80 bytes, including UTF-8, NUL and 0xff, at the end marker and again
+at 150 ms. A directed event must observe a backlog on the first turn.
+The eight-byte ring case starts full with interrupts masked, wraps the
+pipe and disables the fast IPC byte path. It must leave the scheduler
+idle until the UART can make progress. A two-byte ring tests a single
+usable slot. All 12 cases passed. After the last byte the CPU spent
+at most another 0.023 simulated ms awake.
+
+### Order 13 costs
+
+The default-ring builds used AVR GCC 15.3 at 16 MHz and Arm GNU 14.2
+with Pico SDK 2.2.0. Flash compares the original and fixed builds.
+Static RAM stayed constant. For timing, a separate control added
+`process_poll(pt_process)` whenever the original loop left a backlog.
+Both timed builds delivered the exact burst. The incomplete original
+is excluded from the time comparison.
+
+| Target | Flash B before → after | Static RAM B | Last byte ms, poll → IRQ | Awake ms in 150 ms, poll → IRQ |
+|---|---:|---:|---:|---:|
+| ATmega328P | 3518 → 3612 | 511 | 90.848 → 90.840 | 19.673 → 1.935 |
+| ATmega2560 | 3686 → 3784 | 511 | 90.851 → 90.843 | 19.720 → 2.013 |
+| RP2040 | 10360 → 10600 | 2052 | 88.109 → 88.108 | 54.783 → 54.782 |
+| RP2350 | 9716 → 9908 | 1688 | 88.060 → 88.059 | 54.730 → 54.729 |
+
+The full-ring check also rejected the continuously polling control.
+For a separate latency measurement leave Timer0 running on AVR, time
+the first `process_run()` after the burst with `micros()` and print
+the saved value after 110 ms. The same 80 bytes arrived in both builds.
+The turn including the directed event fell from 768 to 260 µs on
+ATmega328P and from 800 to 260 µs on ATmega2560. On both RP2 chips
+the turn took 33,338 and 33,339 µs respectively for polling and refill.
+A separate interrupt counter showed frequent UART0 handler entries
+with a full hardware FIFO even with pipelines disabled. See the
+[simulator recheck](#rp2-serial-recheck) below.
+
+Both `tools/test_serial_flush.sh` cases and the pipeline-free raw
+serial transfer passed with interrupts enabled and masked. With
+`PROCESS_CONF_PIPELINES=0`, the ATmega328P flush test retained
+byte-identical flash contents, 1,176 flash bytes and 158 static RAM
+bytes. The four ATmega2560 UART templates compiled, and all 69
+scheduler lifecycle and 33 AVR system checks passed.
+
+### RP2 serial recheck
+
+On 13 December 2026 Protosim **08h** corrected the simulated TX
+interrupt and the RP2040 wake time under `--warp`. The same order 13
+firmware ran on Linux and on Windows under Wine 11.23. Both hosts
+delivered all 80 bytes, including embedded NUL, with unchanged final
+byte times of 88.108 ms on RP2040 and 88.059 ms on RP2350.
+
+| Target | UART0 entries | First scheduler turn µs | Awake ms in 150 ms |
+|---|---:|---:|---:|
+| RP2040 | 91,731 → 8 | 33,339 → 68 | 54.782 → 4.913 |
+| RP2350 | 124,817 → 8 | 33,339 → 52 | 54.729 → 4.828 |
+
+These are simulator measurements. Flash and static RAM stayed at
+10,600 and 2,052 bytes on RP2040 and 9,908 and 1,688 bytes on RP2350.
+The raw serial control with pipelines disabled also took eight
+interrupts per chip. All 18 cases in
+`bash tools/test_serial_tx.sh avr rp2` passed on Linux.
+
+## 13a Remote shell replies
+
+The RP2040 integration test exposed a second TX problem. In
+[`60-two-cores`](../examples/8-multicore/60-two-cores/60-two-cores.ino),
+`write upper hello` could produce `Hok` followed by `> ELLO`. Both
+the original build and the order 13 refill reproduced this over a
+pseudo-terminal at 1:1, 1:3 and 2:7. The shell woke `upper` on core 1
+before queuing its own reply on core 0. Both writers use the same
+TX pipe, so each byte was valid but neither message was intact.
+
+The [shell](../src/mod/shell.h) now uses
+[paired writes](ipc.md#publishing-to-two-pipes-together) for a remote
+command. It publishes the eight-byte reply and prompt first and the
+input second, then releases the shared lock before either wakeup. If
+either write cannot fit, it queues neither and the shell reports
+`?`. No extra buffer or process field is needed. The single-core
+shell still takes the ordinary write path.
+
+On RP2040 the complete interactive sequence passed at 1:1, 1:3, 3:1,
+7:2, 2:7, 13:1 and 1:13. The serial TX suite adds six exact replays
+across RP2040 and RP2350 at 1:1, 1:3 and 3:1. It rejects eight input
+bytes for a seven-byte pipe and verifies that `héllo` produces
+`HéLLO` after the prompt. The host checks cover wrap on both pipes,
+full destinations, rejected aliases and visibility at callback time.
+
+For timing, replay `join upper serial:0\rwrite upper hello\r` with
+`--warp --core-skew 3:1 --run-ms 85`. All three builds delivered the
+same 59 bytes at this ratio. The columns compare order 12, the TX
+refill alone and the paired reply.
+
+| Target | Flash B | Static RAM B | Simulated awake ms |
+|---|---:|---:|---:|
+| RP2040 | 17936 → 18352 → 18844 | 2828 | 1.733 → 1.663 → 1.667 |
+| RP2350 | 16444 → 16820 → 17296 | 2464 | 1.338 → 1.363 → 1.367 |
+
+### Orders 13 and 13a regression checks
+
+The final Linux rerun passed all 18 serial TX checks, both raw flush
+checks, 69 lifecycle checks, 14 UTF-8 checks, 39 RP2 checks and 33
+AVR system checks. The RP2 suite includes the interactive shell with
+three core ratios. Both host lifecycle builds also passed at `-O3`
+with LTO and undefined-behavior traps. Physical timing and simultaneous
+core execution still need order 10.
+
+## 12 Process startup and mailbox reuse
+
+On 13 December 2026 the [startup probe](../tools/tests/process_turns.ino)
+registered five processes with a full shared ring and polled one before
+dispatch. On ATmega328P, RP2040 and RP2350 the previous scheduler made
+16 calls before INIT and delivered zero INITs. Each target now delivers
+five INITs, zero early calls and the pending poll. Registration uses
+[the existing priority pass](scheduler.md#64-process_new), preserving the
+argument pointer in the space used later by the continuation. A process
+destroyed before that pass goes directly to cleanup.
+
+The [basic shell](../examples/3-processes/20-process-basic/20-process-basic.ino)
+previously produced no output on ATmega328P. Its zero-initialized instance
+lacked a thread. Using the descriptor exposed a seven-NUL prefix from
+reading a flash string through the RAM pipe API. One shared prompt now
+gives the same 37 bytes for `hello` on all three targets.
+
+### Startup and steady-state costs
+
+Linux Protosim with order 08c, avr-gcc 15.3, Arm GNU 14.2 and Pico SDK
+2.2.0 ran both snapshots. The startup columns use 64 batches of three
+successful registrations with empty queues, timed through idle. The
+maximum first turn measures just the first `process_run()` of each batch.
+Starting several processes in one pass shortens total startup and can
+lengthen that first turn. Keep INIT handlers short and yield long work.
+All times are simulated µs. Flash and static RAM are whole-sketch bytes.
+
+| Target | 64 batches | Max first turn | Startup flash | Static RAM |
+|---|---:|---:|---:|---:|
+| ATmega328P | 7176 → 5712 | 16 → 32 | 2704 → 2808 | 247 |
+| RP2040 | 920 → 749 | 2 → 4 | 9944 → 9880 | 1796 |
+| RP2350 | 497 → 368 | 1 → 3 | 9292 → 9236 | 1432 |
+
+The existing 512-turn test still delivers an event on turn one under
+continuous polling and completes cleanup in two turns. Inboxes are off.
+The default ring has four entries. The three-entry case uses the same
+sketch with `-DPROCESS_CONF_EVENT_QUEUE_SIZE=3`.
+
+| Target | Idle | Poll | Directed event | Flash | Static RAM |
+|---|---:|---:|---:|---:|---:|
+| ATmega328P | 1640 → 1640 | 6648 → 6812 | 7772 → 8156 | 2852 → 2866 | 186 |
+| ATmega328P, three entries | 1636 → 1640 | 6652 → 6812 | 21536 → 8316 | 2942 → 2876 | 181 |
+| RP2040 | 168 → 168 | 787 → 811 | 999 → 1028 | 10180 → 10116 | 1696 |
+| RP2350 | 116 → 116 | 518 → 526 | 655 → 683 | 9552 → 9496 | 1332 |
+
+The check for a child started during a poll adds work to directed
+dispatch. Increment and compare replaces division on non-power-of-two
+rings, including the three-entry default on small AVRs. ATtiny25
+`52-sentinel` went from 35.635 to 32.197 ms awake in 647 simulated
+seconds. Its sleep percentage rounds to 100.00. The systems check now
+requires a positive awake time no greater than one part in 10,000.
+ATtiny45 `51-keeper` occupies 4086 flash bytes and 168 RAM bytes, leaving
+only 10 flash bytes. ATtiny85 `50-port` ends at `0x1402`, 254 bytes below
+slot zero, with static RAM unchanged at 298 bytes.
+
+An out-of-range ring could prevent cleanup from returning. With 257
+slots, one send and receive followed by 255 sends wrapped the head to
+zero. The backward scan narrowed 256 to zero at every step. A host
+reproduction timed out during unlink. The compiler now rejects active
+ring sizes outside 1–256, with no extra work at runtime. A 256-slot
+ring released the process and returned to idle. A one-slot ring rejected
+the post and delivered INIT, a pending poll and cleanup with either
+inbox setting.
+
+### Remote delivery and release
+
+Before the change, the [mailbox test](../tools/tests/process_mail.ino)
+lost a destroy request, missed a poll after 256 overflows and delivered
+old operations to a replacement on RP2040 with inboxes both off and on.
+The [new protocol](rp2.md#both-cores) bounds the sender's work to one
+attempt. The owner cancels queued operations before releasing storage.
+The [host interleaving](../tools/tests/process_publish.c) holds a sender
+at publication for three scheduler turns and checks for one cleanup.
+The [AVR slot fixture](../tools/tests/process_slot.ino) uses the boot page
+service to remove a module with queued work and starts it again in the
+same RAM. Both inbox modes pass.
+
+Removing the two unused self-mailboxes saves 384 static bytes on RP2040
+with the default depth. Keeping the two enqueue paths out of line avoids
+duplicate code under `-O3`. The two-core `61-cross-core` sketch went from
+16344 to 15856 flash bytes and 2928 to 2544 static RAM bytes. All three
+3,000-value streams retained their counts and sums. With
+`--warp --exit-on-uart PASS`, elapsed simulated ms changed from 69.129
+to 65.642 at 1:1, 207.096 to 198.246 at 13:1 and 3210.920 to 3213.717 at
+1:13. Board timing and simultaneous execution still need order 10.
+
+### RP2350 pool stress test
+
+The RP2350 build of `61-cross-core` went from 15,188 to 14,772 flash
+bytes and 2,564 to 2,180 static RAM bytes. The RP2 suite builds this
+experimental target. Running it separately at 1:1 exposed incorrect
+mutual exclusion in Protosim 08c. All three counts reached 3,000,
+but the message sum was 737,953,746 instead of 4,501,500. All eight
+other ratios passed. Elapsed simulated ms changed from 3,204.249 to
+3,206.246 at 1:13 and 3,204.648 to 3,206.644 at 1:64.
+
+The [byte lock probe](../tools/tests/rp2350_byte_lock.ino) isolates
+the same problem without a scheduler. The second core claims a shared
+byte, then the first core succeeds with a stale reservation. Linux and
+Windows under isolated Wine agreed at 1:1, 13:1 and 1:13. A temporary
+Linux simulator that rejected stale stores gave the expected counts
+and sums at all nine ratios with the unchanged firmware. Protosim
+**08f** records the commands and acceptance checks. Keep the SDK lock
+in place.
+
+With Protosim `1ae51bb`, Linux and Windows under Wine both returned
+4,501,500 for the message sum and recovered all four pool blocks at
+eight ratios including 1:1. The 1:64 control passed with 128 values.
+The full 1:64 rerun ended before a result on both hosts.
+
+### Order 12 checks
+
+Run the [reproduction gates](#reproduction-gates), especially
+`bash tools/test_process_lifecycle.sh avr rp2`. Its 69 checks include
+20 mailbox cases with both inbox modes, five interleavings and depths
+16 on RP2040 and 9 on RP2350. Host builds with GCC 16.2, `-O3 -flto`
+and undefined-behavior traps passed ring sizes 4, 7, 9, 16, 255 and 256
+with both inbox modes. The 512 AVR interrupt phases passed on both
+ATmegas. The storage, UTF-8, shared ADC, systems and loader stack suites
+passed 6, 14, 15, 33 and 3 checks respectively. Two runs of identical
+loader code and data touched 75–77 bytes on ATtiny85, 94 on ATmega328P
+and 103–106 on ATmega2560. The deepest observed writes matched order 07.
+The RP2 suite passed 37 checks, including all nine RP2040 stress
+ratios. The 20 RP2 mailbox captures, both startup probes and both
+64-byte shell `ps` replies matched byte for byte on Linux and the
+Windows build under isolated Wine 11.23.
+
+## 09 Optional screen diffs
+
+On 12 December 2026 the [40×12 demo](../examples/7-text-ui/22-tui-render/22-tui-render.ino)
+repainted 53 bytes for a status change and 65 for an in-place edit.
+The [optional renderer](tui.md#76-optional-screen-diffs) compares the
+final UTF-8 bytes and style of each cell, using one saved screen and
+one scratch row. The same edits now take 12 and 17 bytes. Select
+`-DTUI_RENDER_MODE=TUI_RENDER_BUFFERED` across the build. Damage
+tracking stays the default.
+
+### Display and storage
+
+With avr-gcc 15.3, Arm GNU 14.2 and Pico SDK 2.2.0, all eleven frames
+matched the full redraw in characters and attributes on each target.
+The eight original Linux captures and the three [RP2350 captures](#rp2350-terminal-rendering)
+matched the Windows executable under an isolated Wine 11.23 prefix
+byte for byte. The original damage captures were unchanged. The Uno
+kept its original flash and RAM sizes and ran all 19 checks in
+`25-tui-robust`. The table shows whole-sketch sizes in bytes.
+
+| Target | Damage flash | Buffered flash | Damage static RAM | Buffered static RAM |
+|---|---:|---:|---:|---:|
+| ATmega328P | 12,430 | — | 1,443 | — |
+| ATmega2560 | 12,686 | 12,226 | 4,161 | 6,606 |
+| RP2040 | 23,692 | 23,200 | 5,896 | 7,996 |
+| RP2350 | 21,988 | 21,668 | 5,540 | 7,640 |
+
+A new 120-column test first failed when a jump to column 101 went to
+column 11. The shared [mcurses formatter](../src/lib/text/mcurses.c)
+now retains the middle zero. The test checks every row and column
+number from 1 to 255. This fix left both AVR image sizes unchanged
+and added 8 flash bytes to the default RP2040 demo. Enabling the
+optional renderer is the only change in the table's buffered builds.
+
+The 520 six-byte cells replace the render queue. Net static RAM rose
+by 2,445 bytes on the Mega and 2,100 on each RP2 chip. On all three the
+full redraw sent 21,661 bytes, damage tracking sent 2,897 and the
+buffered version sent 1,653, including 39 bytes of test markers.
+That saves 43% over damage tracking. The initial paint fell from
+1,943 to 788 bytes. The unchanged frame stayed at zero and appending
+a log line stayed at 19. AVR used 9,600 baud and both RP2 chips used 115,200.
+
+### Time per frame and per call
+
+The [timing sketch](../tools/tests/tui_bench.ino) draws a double border,
+a flash label and a counter, then changes one digit. Each entry gives
+total simulated µs for the frame and the longest call in µs. A buffered
+call handles at most one row. The timer includes the counting sink and
+timing overhead. Layout and UART transmission are outside the interval.
+
+| Target | Renderer | First | Unchanged | Digit |
+|---|---|---:|---:|---:|
+| ATmega2560 | Damage | 24,516 / 24,516 | 16 / 16 | 24,472 / 24,472 |
+| ATmega2560 | Buffered | 15,420 / 2,632 | 4,496 / 580 | 4,956 / 932 |
+| RP2040 | Damage | 2,192 / 2,192 | 2 / 2 | 2,188 / 2,188 |
+| RP2040 | Buffered | 1,686 / 274 | 501 / 62 | 543 / 92 |
+| RP2350 | Damage | 1,343 / 1,343 | <1 / <1 | 1,340 / 1,340 |
+| RP2350 | Buffered | 839 / 158 | 173 / 26 | 203 / 49 |
+
+Linux and Windows under Wine reported identical times and byte counts
+for both modes on both RP2 chips. The RP2350 timer did not advance
+during the unchanged damage pass.
+The digit change sent 7 bytes in place of 1,046. Rebuilding every
+row costs CPU time on idle frames. Use damage tracking for mostly
+static displays. For cooperative updates yield between steps and
+resume after TX space becomes available. A synchronous drain adds
+its own latency. The timings are simulator observations only.
+
+### Order 09 checks
+
+Run from the repository root with Protosim in the sibling checkout,
+the cross-compilers in PATH and `PICO_SDK_PATH` set.
+
+```sh
+SANITIZE=1 bash tools/test_tui.sh host
+bash tools/test_tui.sh avr rp2
+```
+
+The [host suite](../tools/tests/tui_screen.c) passed with address and
+undefined-behavior sanitizers at four and eight bytes per cell payload.
+It checks partial UTF-8, wide glyphs, combining marks, clipping,
+overlap, attributes and invalidation. It exercises every offset of
+a four-byte ring with a synchronous drain and a 37-byte asynchronous
+ring with one byte too little for a 22-byte style and a four-byte
+glyph. On retry the complete styled glyph arrived exactly once.
+The terminal comparison uses the demo's single-column
+glyphs. The host checks independently compare exact wide-text output.
+
+### RP2350 terminal rendering
+
+On 13 December 2026 both renderers stopped after 25 initialization
+bytes with the earlier Protosim build. The first sibling walk was
+correct. The M33 decoder jumped to zero on a signed halfword multiply
+after the walk, then on a wide `REV16` once multiplication worked.
+A logical right shift in `strlen` was decoded as arithmetic, adding
+two NUL bytes after a one-character line in frames E and F.
+
+Use a Protosim build that passes the **08d–08e** probes
+`halfword_multiply.elf` and `layout_ops.elf`. No firmware changes
+were needed. `bash tools/test_tui.sh rp2` now runs both chips,
+compares each renderer with its full redraw and compares the complete
+UART streams across chips. Linux and the Windows build under isolated
+Wine 11.23 agreed on all six images, including the final marker.
+At the default 9,600 baud the RP2350 damage demo also sent 2,897 bytes
+and `25-tui-robust` passed all 19 checks on both hosts.
+
+The Linux rerun passed all 39 checks in `tools/test_rp2.sh`. With
+`rp2` selected, the lifecycle, serial TX, UTF-8 and regex benchmark
+suites passed 62, 12, 10 and 8 checks respectively. Both chips still
+delivered the directed event on the first scheduler turn with a slow
+UART. All 16 UTF-8 and regex firmware captures matched the earlier
+Linux build on both hosts. The AVR display sizes and times were
+unchanged. The host screen checks passed with both sanitizers.
+
+## Generated DFA and interrupt polls
+
+Order 08 on 12 December 2026 used avr-gcc 15.3, Arm GNU 14.2, Pico SDK
+2.2.0 and Protosim. Before this order `tools/regexc --dfa` returned
+usage and status 2. The [generator](../tools/regex_dfa.c) now emits
+bounded tables for fixed, case-sensitive, whole-record matches.
+Thompson remains the default. See the [build choices](regex.md#fixed-records-with-a-generated-dfa)
+and [serial filter](../examples/4-modules/34-regex/34-regex.ino).
+
+### Matcher measurements
+
+The [benchmark](../tools/tests/regex_bench.ino) uses `^T=-?[0-9]+°C$`,
+an 11-state limit, no runtime parser and no search. The sparse table
+uses `--max-bytes 113`. Both direct rows use the same 242-byte table.
+Only direct-only builds remove the interval search with
+`REGEX_CONF_DFA_SPARSE=0`. Every stream includes the program view,
+decoder, progress fields and any workspace. Flash and static RAM count
+the entire instrumented sketch. The stack sample shows the deepest
+changed byte after marking 512 bytes below SP, including interrupts.
+Untouched stack space can escape this measurement.
+
+The timed loop calls `regex_match` 128 times on `T=-42°C`, excluding
+program loading. Cycles per record are estimates from simulated µs
+times 16, 125 or 150 MHz divided by 128. AVR timer resolution was 4 µs
+and RP resolution was 1 µs. RP2350 is experimental. No board was used.
+
+| Target | Matcher | Table B | Stream B | Flash B | Static RAM B | Stack B | µs/128 | Cycles/record | Max turn µs | Turns/64 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| ATmega328P | Thompson | 69 | 65 | 6662 | 345 | 134 | 68708 | 8589 | 608 | 128 |
+| ATmega328P | sparse | 113 | 27 | 6004 | 307 | 129 | 52484 | 6561 | 460 | 128 |
+| ATmega328P | direct | 242 | 27 | 6134 | 307 | 127 | 21776 | 2722 | 440 | 64 |
+| ATmega328P | direct-only | 242 | 22 | 5742 | 302 | 105 | 18696 | 2337 | 396 | 64 |
+| ATmega2560 | Thompson | 69 | 69 | 7476 | 349 | 150 | 73024 | 9128 | 644 | 128 |
+| ATmega2560 | sparse | 113 | 31 | 6760 | 311 | 150 | 54576 | 6822 | 476 | 128 |
+| ATmega2560 | direct | 242 | 31 | 6890 | 311 | 147 | 23300 | 2913 | 464 | 64 |
+| ATmega2560 | direct-only | 242 | 26 | 6332 | 306 | 118 | 19716 | 2465 | 416 | 64 |
+| RP2040 | Thompson | 69 | 78 | 13688 | 1816 | 356 | 4108 | 4012 | 42 | 128 |
+| RP2040 | sparse | 113 | 32 | 13844 | 1768 | 328 | 2446 | 2389 | 33 | 128 |
+| RP2040 | direct | 242 | 32 | 13972 | 1768 | 328 | 820 | 801 | 32 | 64 |
+| RP2040 | direct-only | 242 | 28 | 13228 | 1764 | 328 | 764 | 746 | 29 | 64 |
+| RP2350 | Thompson | 69 | 78 | 12772 | 1452 | 324 | 2979 | 3491 | 30 | 128 |
+| RP2350 | sparse | 113 | 32 | 13144 | 1404 | 276 | 1882 | 2205 | 24 | 128 |
+| RP2350 | direct | 242 | 32 | 13272 | 1404 | 284 | 612 | 717 | 23 | 64 |
+| RP2350 | direct-only | 242 | 28 | 12440 | 1400 | 284 | 514 | 602 | 20 | 64 |
+
+The pipe test repeats four LF-terminated records 16 times. They are
+`T=-42°C`, `T=123456789°C`, `T=bad` and `X😀` followed by byte `ff`.
+It checks `110!` each time, including malformed input after an early
+miss. The last two columns give the longest observed `process_run()`
+and the total turns for all 64 records. One turn can deliver a poll
+and one event to this filter. At 16 units per dispatch that bounds
+the filter to 32 units per turn in this setup. A DFA scalar costs
+one unit per UTF-8 byte, one transition and at most
+`ceil(log2(boundaries + 1))` comparisons. EOF costs one more unit.
+The byte scan, IPC operations and interrupt latency affect elapsed
+time. These samples do not establish a hardware worst case.
+
+Direct-only matching was 3.68× and 3.70× as fast as Thompson on the
+two AVRs and 5.38× and 5.80× on RP2040 and RP2350. Each stream saved
+43 bytes on AVR or 50 on RP. This pattern needs 173 additional flash
+bytes per direct table. With one pattern the smaller executor more
+than paid for it. Retaining sparse support increased whole-sketch flash
+on RP. For several large tables measure the combined link before
+switching. The host checks also reject a seven-state or 112-byte cap,
+a pattern exceeding 255 states, unsupported syntax and damaged tables.
+
+### A lost interrupt poll
+
+With the original scheduler, example 34 on ATmega328P and ATmega2560
+returned only 1,931 and 2,619 replies for 3,000 records using the
+direct-only DFA at 16 units. Allowing 4.5 simulated seconds made no
+difference. At 512 units even Thompson lost seven replies on ATmega328P.
+At 115,200 baud, 8N1, about 184 bytes can arrive during a 16 ms tick.
+The default 64-byte RX ring holds 63.
+
+The [interrupt probe](../tools/tests/process_poll_irq.ino) fires one
+Timer1 interrupt at each delay from 1 to 512 cycles around a directed
+event. There is no tick or second wake. Each AVR missed 20 polls.
+An ISR could set `needs_poll` between the load and store of the packed
+state byte on entry to or return from a callback. Guarding only the
+return still lost eight polls. [Dispatch](../src/sys/process.c) now
+saves and restores AVR interrupt state around each update. The callback
+itself stays interruptible. Both chips passed all 512 delays.
+
+On RP2 `needs_poll` now has its own byte in existing padding before
+the thread pointer. In the disassembly of both probes, `process_poll`
+reads the state at offset 13 and writes the flag with `strb` at
+offset 14. Rebuild all RP2 objects together because the flag
+layout changed. Protecting both writes with interrupt guards instead
+took 877 and 638 µs per 512 poll turns on RP2040 and RP2350. The
+[turn probe](../tools/tests/process_turns.ino) checks the new offsets.
+Times below are µs per 512 turns before and after the scheduler fix.
+Static RAM stayed constant, cleanup took two turns and the pending
+event ran on turn one under continuous polling.
+
+| Target | Idle | Poll | Directed event | Flash B | Static RAM B |
+|---|---:|---:|---:|---:|---:|
+| ATmega328P | 1640 → 1640 | 6360 → 6648 | 7488 → 7772 | 2838 → 2852 | 186 |
+| ATmega2560 | 1704 → 1704 | 6620 → 6908 | 7676 → 7968 | 2994 → 3008 | 186 |
+| RP2040 | 168 → 168 | 791 → 787 | 995 → 999 | 10196 → 10180 | 1696 |
+| RP2350 | 116 → 116 | 526 → 519 | 655 → 655 | 9536 → 9552 | 1332 |
+
+### Order 08 checks
+
+The [differential suite](../tools/tests/regex_dfa.c) compared terminal
+status and released bytes across 31 programs, 7,254 records and 48,682
+splits at one unit per call. This includes a 255-state machine and a
+510-boundary class. An extra local run with 1,024 seeded expressions
+and GCC undefined-behavior traps agreed on 1,749,546 splits in total.
+An independent comparison with Python `re.fullmatch` passed
+45,000 cases using the [reference generator](../tools/tests/regex_reference.py)
+and another 55,123 checks around scalar boundaries, byte caps and NUL.
+Both original version 1 headers regenerated byte for byte. The separate
+Python backreference comparison passed all 9,600 cases. The RE2
+comparison passed 90,000 cases each for Thompson and backtracking.
+
+The [regex suite](../tools/test_regex.sh) passed 49 checks. Both AVRs
+and two-core RP2040 produced exactly `101` 1,000 times at 115,200 baud
+on Thompson at 512 units and direct-only DFA at 16 units. The suite
+also checks far flash at `0x11000` on ATmega2560, forwarding, full
+outputs and private inboxes. The RP2350 serial pipe filter was build-only.
+Linux and Windows Protosim under isolated Wine 11.23 produced identical
+UART bytes for all 16 benchmark ELFs, the scheduler probes, the failing
+AVR interrupt and serial reproductions and all six corrected serial
+runs across the two AVRs and RP2040. With `AVR_RELAX=1` the AVR suites
+passed all nine lifecycle and 41 regex checks as well.
+
+The standalone build exposed a separate dependency. Disabling process
+pipelines still compiled the serial adapter and failed on the missing
+`process_ipc_wake` and `PROCESS_SET_PIPEIN` on both AVRs and RP2040.
+The [adapter](../src/sys/process/serial_private.h) and its declarations
+now follow `PROCESS_CONF_PIPELINES`. The low-level UART still works.
+With pipelines, streaming and sparse maps off, example 27 using the
+direct table produced the same `PASS regex` on both hosts. There were
+no linked scheduler, serial process, regex compiler or feed/finish
+symbols. Rebuilding the 16 benchmark binaries with the adapter guard
+left every firmware byte unchanged.
+
+| Standalone DFA | Flash B | Static RAM B |
+|---|---:|---:|
+| ATmega328P | 2160 | 96 |
+| ATmega2560 | 2758 | 104 |
+| RP2040 | 8892 | 1560 |
+| RP2350 | 8056 | 1196 |
+
+The rerun passed 23 lifecycle and pipe checks, 15 ADC checks, both
+serial flush modes, six process storage checks, 14 UTF-8 checks, 11
+memory checks and 33 systems checks. `50-port` on ATtiny85 now uses
+5,086 flash and 298 static RAM bytes. Its end at `0x13de` still fits
+below slot 0 at `0x1500`. The loader probes touched 77, 94 and 106
+stack bytes on ATtiny85, ATmega328P and ATmega2560.
+
+All 37 RP2 gates passed across two stages. One incremental build of
+`33-your-own-module` had linked the new sketch to an older scheduler
+object after an export preserved source timestamps. Its `process_poll`
+still wrote offset 13 and the UART stayed silent. Recompiling the
+library restored all 42 bytes. The relinked firmware matched a fresh
+build byte for byte. The fresh transcript stage passed all 15 examples
+and the timer comparison. The other 21 checks passed with rebuilt
+objects, including both shells and nine cross-core schedules.
 
 ## Heap gap and module budgets
 
@@ -95,8 +705,9 @@ Linux and Windows Protosim under an isolated Wine 11.23 prefix emitted
 identical UART bytes for the eight memory images and the two dashboard
 transcripts. Both hosts received just 32 startup bytes from the RP2350
 dashboard, also seen on Linux before this change. The RP2350 heap
-probe used polled UART. Protosim **08b–08c** still need SDK startup and
-interrupt checks. All times are simulator estimates.
+probe used polled UART. The [08b rerun](#protosim-08b-rerun) confirmed
+that the dashboard still stalls after SDK startup. All times are
+simulator estimates.
 
 The RP2 checks used tracked sources plus the campaign changes. A separate
 build of the full checkout exposed dependencies on the former `vterm.h`
@@ -252,8 +863,8 @@ skipped successors with inboxes both off and on. Additional host builds
 with `-O3 -flto` passed with ring sizes
 4, 7, 9, 16, 255 and 256, each with and without private inboxes.
 Unlink now removes old directed events from the local ring.
-Order 12 covers startup and traffic that can still arrive from another
-core. In particular a full mailbox can drop a remote destroy request.
+At this stage a full mailbox could still drop a remote destroy request.
+For the subsequent fix see [order 12](#12-process-startup-and-mailbox-reuse).
 In both versions a queued broadcast reached a newly registered process
 before INIT with inboxes disabled. Filling the ring with broadcasts
 before registration left `process_new()` reporting success with zero
@@ -336,10 +947,64 @@ firmware and the host checks.
 The rerun passed 21 lifecycle and pipe checks and 14 UTF-8 checks.
 The RP2350 scheduler still delivered the queued event on its first
 turn. The unmodified `40-shell` (18,268 flash bytes, 3,680 static RAM
-bytes) now reaches its prompt on both hosts. A 100 ms `ps` replay
-still returns only the prompt, including with sleep disabled. Protosim
-08b–08c track SDK initialization and interrupt delivery. No physical
-board was used.
+bytes) reached its prompt on both hosts after Protosim 08a. A 100 ms
+`ps` replay then returned only the prompt, including with sleep disabled.
+
+### Protosim 08b rerun
+
+On 12 December 2026 the Pico SDK 2.2.0 startup repair restored the
+RP2350 shell's full response. Replay `40-shell` with
+`--warp --uart0-in $'ps\r' --uart0-baud 115200 --run-ms 100` and
+`--uart0-out` on both chips. Linux and Windows under Wine returned
+the same 64 bytes, including the serial, shell, ticker and blink rows.
+The same RP2350 ELF previously returned only the two-byte prompt.
+At 450 ms `21-process-mcurses` still emitted 32 bytes on RP2350 and
+427 bytes on RP2040. The shell trace showed the UART interrupt following
+an alarm. Protosim **08c** covers delivery of IRQ 33 in isolation.
+
+The simulator changed without rebuilding firmware between measurements.
+Current RP2350 costs use `tools/lib/sketch_size.sh rp2` and exclude
+the SDK heap and stack reservations. The two host builds produced
+identical UART transcripts for all of these images.
+
+| RP2350 image | Flash B | Static RAM B | Simulated measurements after 08b |
+|---|---:|---:|---|
+| `40-shell` | 14204 | 1976 | Process list by 100 ms |
+| `21-process-mcurses` | 18096 | 1856 | First 32 bytes only |
+| `process_turns` pipe | 7800 | 1204 | 512 pairs in 815 µs at 1 B and 1063 µs at 7 B |
+| `process_turns` scheduler | 9552 | 1332 | Idle, poll and event batches in 116, 518 and 655 µs. Delivery on turn one |
+| `utf8_bench` portable | 8000 | 1284 | Mixed length and validation in 683 and 795 µs |
+| `utf8_bench` native | 8072 | 1284 | Mixed length and validation in 529 and 803 µs |
+
+`bash tools/test_utf8.sh rp2` and `bash tools/test_process_lifecycle.sh rp2`
+passed, including all ten RP2040 dual-core scheduling cases. Individual
+RP2350 scan and scheduler timings changed by at most 1 µs. These are
+simulator observations. No physical board was used.
+
+### Protosim 08c rerun
+
+On 13 December 2026 the simulator began delivering RP2350 UART0 IRQ 33
+without a concurrent timer interrupt. The same [dashboard](../examples/7-text-ui/21-process-mcurses/21-process-mcurses.ino)
+ELF sent 32 bytes before the fix and 427 after it in 450 simulated ms.
+With `--warp --exit-on-uart 'mcurses ready' --run-ms 2000` and UART0
+capture, RP2040 and RP2350 produced identical 1,219-byte streams on
+Linux and Windows under isolated Wine 11.23. The 100 ms shell replay
+still returned 64 bytes. RP2350 awake time fell from 14.925 to 3.233 ms.
+
+| Image | RP2040 flash / static RAM B | RP2350 flash / static RAM B |
+|---|---:|---:|
+| `21-process-mcurses` | 19,372 / 2,220 | 18,104 / 1,856 |
+| `40-shell` | 15,320 / 2,340 | 14,204 / 1,976 |
+
+The dashboard includes the order 09 cursor fix. No firmware changed
+between the two simulator runs. Both hosts retained the same native
+UTF-8, pipe and scheduler timings on each chip. The queued event still
+arrived on turn one. With the new Linux simulator,
+`bash tools/test_process_lifecycle.sh rp2` and `bash tools/test_utf8.sh rp2`
+passed all 18 lifecycle and 10 UTF-8 checks, including ten RP2040
+dual-core cases. Example 22 on RP2350 uses polled TX. At this stage
+it stopped after 25 bytes on both hosts. See the [subsequent
+M33 fixes](#rp2350-terminal-rendering).
 
 ## Reproduction gates
 
@@ -355,8 +1020,12 @@ bash tools/test_memory.sh avr rp2
 bash tools/test_loader_memory.sh
 bash tools/test_process_lifecycle.sh avr rp2
 bash tools/test_serial_flush.sh
+bash tools/test_serial_tx.sh avr rp2
 node tools/tests/line_tcp.mjs
 bash tools/test_regex.sh avr rp2
+bash tools/test_regex_bench.sh avr rp2
+python3 tools/tests/regex_reference.py --dfa
+python3 tools/tests/regex_reference.py --backrefs
 bash tools/test_tui.sh
 bash tools/test_systems.sh
 AVR_RELAX=1 bash tools/test_systems.sh

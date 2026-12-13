@@ -39,6 +39,18 @@
 #include <stddef.h>
 
 #include <protoduino.h>
+
+/* Apply this setting to the whole build. FIT sizing and composition
+ * must use the same display width for a UTF-8 span. */
+#define TUI_RENDER_DAMAGE   1
+#define TUI_RENDER_BUFFERED 2
+#ifndef TUI_RENDER_MODE
+#  define TUI_RENDER_MODE TUI_RENDER_DAMAGE
+#endif
+#if TUI_RENDER_MODE != TUI_RENDER_DAMAGE && TUI_RENDER_MODE != TUI_RENDER_BUFFERED
+#  error "Unknown TUI_RENDER_MODE"
+#endif
+
 #if defined(__AVR__)
 #  include <avr/io.h>
 #endif

@@ -196,7 +196,19 @@ void setup(void)
   file with XMODEM-CRC, and the shell is back when the loader has ended.
 
 Without a shell, `loader_start(slot, &serial_process0_proc.base)` starts a load
-and `module_start(slot)` starts a module.
+and `module_start(slot)` starts a module. A successful start reserves
+INIT even if the event ring is full. Deleting the module table entry
+prevents autostart. Keep its flash and RAM intact until
+`module_process(slot)->state` reaches `PROCESS_STATE_NONE`. The scheduler
+discards queued work for that instance before the next start. The
+[slot test](../tools/tests/process_slot.ino) exercises deletion and reuse
+with and without a private inbox.
+
+On a failed load, the loader calls [`PROCESS_RAISE`](scheduler.md#56-deferred-errors).
+Its handler can run even if the sender has gone silent. It records
+the code, rethrows it for the configured logger and gives the line back
+to the previous reader during cleanup. The bootloader's standalone ELF
+thread still handles failures within the same call.
 
 The slot budget covers the process struct, including its application fields.
 Allow extra space for calls and interrupts. Run `bash tools/test_loader_memory.sh`
@@ -444,6 +456,11 @@ void loop(void)  { process_loop(); }
 
 In these modules a byte is a sample, 0 to 255, not a character.
 
+On AVR, [sharing the ADC](adc.md) lets other processes run while the
+reference settles and conversions finish. Enable `ADC_CONF_ASYNC` and
+give `sense` and `vcc` the same sketch-owned bus. Leave the default
+in place for watchdog-driven sketches and shell-created instances.
+
 | Header | Kind | What it does |
 |--------|------|--------------|
 | `mod/sense.h` | source | Measures every period: the supply in tenths of a volt (`sense_supply`), the temperature of the chip in degrees above -40 C (`sense_chip`), or an ADC pin (`sense_pin`). The first two need no pin and no part. |
@@ -549,6 +566,7 @@ else.
 | `test_tui.sh` | Builds `22-tui-render` as it is and redrawing everything every frame, for the ATmega328P and the ATmega2560, runs both in protosim and compares every screen cell for cell; then runs `25-tui-robust`. |
 | `vt-compare.mjs <rows> <cols> <out.txt> [<reference.txt>]` | Replays terminal output on a small VT screen: bytes per frame, the screen at each marker, and whether it matches a reference. |
 | `test_systems.sh` | Builds and runs the systems of `examples/5-systems` and `examples/6-attiny` in protosim and checks each conversation. |
+| `test_adc.sh avr rp2` | Measures AVR scheduler turns, tests converter sharing and cancellation, and runs the shared ADC example on AVR and RP2. |
 
 Both `talk.mjs` and `port.mjs` also accept `--port tcp://127.0.0.1:4000`
 for an existing local raw TCP bridge. Use the actual port from the

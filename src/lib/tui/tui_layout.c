@@ -12,6 +12,9 @@
  */
 
 #include "tui_layout.h"
+#if TUI_RENDER_MODE == TUI_RENDER_BUFFERED
+#include "tui_screen.h"
+#endif
 
 #include <string.h>    /* memset, memcpy, strlen */
 
@@ -62,15 +65,12 @@ static inline uint8_t _clamp8(uint8_t v, uint8_t lo, uint8_t hi)
     return v;
 }
 
-/**
- * @brief Byte-length of a RAM UTF-8 string, limited to 255.
- *
- * Used to determine the display width of text elements.
- * NOTE: assumes 1 rune ≈ 1 cell for simplicity on embedded targets.
- *       A proper wcwidth table could be added later.
- */
+/* Use the buffered compositor's exact clipping rules for FIT sizing. */
 static uint8_t _text_display_width(const char *str, uint8_t byte_len, uint8_t in_flash)
 {
+#if TUI_RENDER_MODE == TUI_RENDER_BUFFERED
+    return tui_screen_width(str, byte_len, in_flash);
+#else
     if (!str)
         return 0;
 
@@ -92,6 +92,7 @@ static uint8_t _text_display_width(const char *str, uint8_t byte_len, uint8_t in
             ++cols;
     }
     return cols;
+#endif
 }
 
 /* =========================================================================

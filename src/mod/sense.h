@@ -40,9 +40,9 @@
  * - The measuring itself is sense_read(), a plain function on a sense_t,
  *   for a sketch that has no RAM for a process per stage and calls the
  *   stages itself (examples/6-attiny).
- * - A measurement takes about 1.5 ms, and the process does not let go of
- *   the processor for that time: the reference needs a moment to settle
- *   and the first conversion after a change is thrown away.
+ * - On AVR sense_read() waits for the reference and two conversions.
+ *   Set ADC_CONF_ASYNC=1 and assign the process's adc field to a shared
+ *   adc_bus_t to let other processes run meanwhile. Needs micros().
  * - The ADC is switched off after every measurement. Left on, it would
  *   cost a sleeping part a quarter of a milliampere.
  * - A source never waits for its reader: with no output connected, or with
@@ -71,15 +71,22 @@
 #endif
 
 #else
-#include <avr/io.h>
+#include <cpu/avr/adc.h>
 #include <util/delay.h>
+#if ADC_CONF_ASYNC
+#include <sys/adc.h>
+#endif
+
+#ifdef ADC_SUPPLY_MUX
+#define SENSE_VCC     ADC_SUPPLY_MUX
+#else
+#define SENSE_VCC     (_BV(REFS0) | _BV(MUX3) | _BV(MUX2) | _BV(MUX1))
+#endif
 
 #if defined(__AVR_ATtiny25__) || defined(__AVR_ATtiny45__) || defined(__AVR_ATtiny85__)
-#define SENSE_VCC     (_BV(MUX3) | _BV(MUX2))
 #define SENSE_TEMP    (_BV(REFS1) | _BV(MUX3) | _BV(MUX2) | _BV(MUX1) | _BV(MUX0))
 #define SENSE_PIN(n)  (n)
 #else
-#define SENSE_VCC     (_BV(REFS0) | _BV(MUX3) | _BV(MUX2) | _BV(MUX1))
 #define SENSE_TEMP    (_BV(REFS1) | _BV(REFS0) | _BV(MUX3))
 #define SENSE_PIN(n)  (_BV(REFS0) | (n))
 #endif
@@ -98,16 +105,7 @@
 #define SENSE_CONF_SETTLE 1000
 #endif
 
-// the ADC wants 50 to 200 kHz
-#if F_CPU >= 12800000UL
-#define SENSE_ADPS (_BV(ADPS2) | _BV(ADPS1) | _BV(ADPS0))
-#elif F_CPU >= 6400000UL
-#define SENSE_ADPS (_BV(ADPS2) | _BV(ADPS1))
-#elif F_CPU >= 3200000UL
-#define SENSE_ADPS (_BV(ADPS2) | _BV(ADPS0))
-#else
-#define SENSE_ADPS (_BV(ADPS1) | _BV(ADPS0))
-#endif
+#define SENSE_ADPS ADC_CLOCK_BITS
 #endif /* CC_ARCH_RP2 */
 
 typedef struct sense {
@@ -143,6 +141,15 @@ static uint8_t sense_read(const sense_t *s)
   return x > 255 ? 255 : (uint8_t)x;
 }
 #else
+static inline uint8_t sense_scale(const sense_t *s, uint16_t x)
+{
+  if (s->inverse)
+    x = x ? s->inverse / x : 255;
+  else
+    x = (x > s->offset ? x - s->offset : 0) >> s->shift;
+  return x > 255 ? 255 : (uint8_t)x;
+}
+
 static uint8_t sense_read(const sense_t *s)
 {
   uint16_t x;
@@ -159,11 +166,7 @@ static uint8_t sense_read(const sense_t *s)
   x = ADC;
   ADCSRA = 0;
 
-  if (s->inverse)
-    x = x ? s->inverse / x : 255;
-  else
-    x = (x > s->offset ? x - s->offset : 0) >> s->shift;
-  return x > 255 ? 255 : (uint8_t)x;
+  return sense_scale(s, x);
 }
 #endif
 
@@ -189,16 +192,27 @@ static inline void sense_pin(sense_t *s, uint8_t channel)
   s->inverse = 0;
 }
 
+#if defined(__AVR__) && ADC_CONF_ASYNC
+#define SENSE_ADC_FIELD adc_bus_t *adc;
+#else
+#define SENSE_ADC_FIELD
+#endif
+
 PROCESS_DEFINE(sense, "sense", 3,
+  SENSE_ADC_FIELD
   sense_t sense;   /* what is measured, and how it is scaled */
   uint8_t period;  /* ticks between two samples              */
   uint8_t ticks;   /* ticks until the next one               */
   uint8_t byte;    /* the sample                             */
 );
+#undef SENSE_ADC_FIELD
 
 PROCESS_THREAD(sense, ev, data)
 {
   process_sense_t *self = PROCESS_SELF(sense);
+#if defined(__AVR__) && ADC_CONF_ASYNC
+  uint16_t raw;
+#endif
 
   PROCESS_BEGIN();
 
@@ -206,16 +220,30 @@ PROCESS_THREAD(sense, ev, data)
   {
     PROCESS_WAIT_TICKS(self->ticks, self->period ? self->period : 1);
 
-    if (pt_process->has_pipeout && ipc_pipe_space(PROCESS_PIPEOUT()) > 0)
+    if (PROCESS_PIPE_SPACE())
     {
+#if defined(__AVR__) && ADC_CONF_ASYNC
+      if (!self->adc) continue;
+      PROCESS_WAIT_UNTIL(!pt_process->has_pipeout ||
+                         adc_bus_read(self->adc, pt_process, self->sense.admux, SENSE_CONF_SETTLE, &raw));
+      if (!pt_process->has_pipeout) {
+        adc_bus_cancel(self->adc, pt_process);
+        continue;
+      }
+      if (!PROCESS_PIPE_SPACE()) continue;
+      self->byte = sense_scale(&self->sense, raw);
+#else
       self->byte = sense_read(&self->sense);
+#endif
       ipc_pipe_write(PROCESS_PIPEOUT(), &self->byte, 1);
     }
   }
 
   PT_FINALLY(&pt_process->pt)
   {
-#if !defined(CC_ARCH_RP2)
+#if defined(__AVR__) && ADC_CONF_ASYNC
+    adc_bus_cancel(self->adc, pt_process);
+#elif !defined(CC_ARCH_RP2)
     ADCSRA = 0;
 #endif
   }

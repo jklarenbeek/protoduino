@@ -155,6 +155,11 @@ Working with different compilers I came to conclude that whenever you want to de
 
 ### - **Exception Handling**
 
+These examples call a standalone protothread directly. After `PT_RAISE`
+returns `PT_WAITING`, its caller must schedule the next visit. Inside a
+process use [`PROCESS_RAISE` and `PROCESS_CATCHANY`](scheduler.md#56-deferred-errors)
+to request that visit automatically and keep cleanup separate from errors.
+
 Protothreads v2 introduces native exception handling capabilities. It's a little bit different from the exception handling that we acquire in languages like `C++`, `C#` or `JAVA` for example. This is because of the nature of the `PT_ERROR` state, which enables a protothread to support lightweight exception handling. By encoding an error code into the state when raising an exception, protothreads v2 includes some new constructs that allow for easy and natural implementation of otherwise complex structures like this. A protothread in v2 raises the exception using the `PT_RAISE()` macro and handles the exception using the `PT_CATCHANY()` or `PT_CATCH()` macros. When raising an exception the protothread MUST implement at least a `PT_CATCHANY()` control block. When an exception is handled within the protothread, the thread can gracefully exit, restart, or throw an error. Some generic errors are already defined in `<sys/errors.h>`, but they offer an alternative idea to an abstraction of all that programming in C has to offer. Therefor this document needs an overhaul, to more accuratelly explain the situation in C, pretty soon.
 
 

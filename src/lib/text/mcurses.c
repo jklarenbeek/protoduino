@@ -91,12 +91,6 @@ static void _puts_n(mcurses_t *scr, const char *s, uint8_t len)
     _emit(scr, s, len);
 }
 
-/** Write a NUL-terminated RAM string into the TX pipe (single write). */
-static void _puts(mcurses_t *scr, const char *s)
-{
-    _emit(scr, s, strlen(s));
-}
-
 /** Write a string literal (e.g. a vtout.h VT_* macro) into the TX pipe.
  *  The length is computed at compile time — no strlen, one _emit call. */
 #define _puts_lit(scr, lit)  _emit((scr), (lit), sizeof(lit) - 1u)
@@ -113,8 +107,15 @@ static void _puts(mcurses_t *scr, const char *s)
 /* Append a decimal uint8 to buf[], return new position. */
 static uint8_t _u8toa(char *buf, uint8_t pos, uint8_t v)
 {
-    if (v >= 100) { buf[pos++] = (char)('0' + v / 100); v %= 100; }
-    if (v >= 10)  { buf[pos++] = (char)('0' + v / 10);  v %= 10;  }
+    if (v >= 10) {
+        if (v >= 100) {
+            buf[pos++] = (char)('0' + v / 100);
+            v %= 100;
+        }
+        /* A hundreds digit always needs a tens digit, even when zero. */
+        buf[pos++] = (char)('0' + v / 10);
+        v %= 10;
+    }
     buf[pos++] = (char)('0' + v);
     return pos;
 }
@@ -349,7 +350,7 @@ void move_ex(mcurses_t *scr, uint_fast8_t y, uint_fast8_t x)
 
     /* Lazy cursor: while the tracked position is known to match the
      * terminal (cursor_dirty == 0) we can skip or shorten the move.
-     * A full CUP is 6-8 bytes; at UART speeds every byte is latency. */
+     * A full CUP is 6-10 bytes; at UART speeds every byte is latency. */
     if (!scr->cursor_dirty && y == scr->cury) {
         if (x == scr->curx)
             return;                          /* already there: 0 bytes */
@@ -438,9 +439,15 @@ void addch_utf8_ex(mcurses_t *scr, const char *utf8, uint_fast8_t len)
     /* Write the raw UTF-8 bytes directly to the TX pipe – zero-copy. */
     _puts_n(scr, utf8, (uint8_t)len);
 
-    /* Advance cursor by 1 display column.
-     * TODO: CJK double-width detection would add 2 here. */
+    /* This API retains its single-column convention. */
     _advance_col(scr);
+}
+
+void addcell_utf8_ex(mcurses_t *scr, const char *utf8, uint8_t len, uint8_t columns)
+{
+    if (!scr || !utf8 || !len || (columns != 1 && columns != 2)) return;
+    addch_utf8_ex(scr, utf8, len);
+    if (columns == 2) _advance_col(scr);
 }
 
 void addstr_ex(mcurses_t *scr, const char *s)

@@ -51,7 +51,7 @@ PROCESS_DEFINE(shell, "shell", 2,
 
 PROCESS_INSTANCE(shell, shell_proc);
 
-static const uint8_t prompt[] CC_PROGMEM = "shell> ";
+static const uint8_t prompt[] = "shell> ";
 
 /* =========================================================================
  * ANSI parser handlers – the parser classifies each RX byte and calls one
@@ -87,8 +87,7 @@ static void shell_on_execute(void *ctx, uint8_t ctrl)
       self->input_idx = 0;
     }
 
-    static const uint8_t prompt_cmd[] = "shell> ";
-    ipc_pipe_write(&tx_pipe, prompt_cmd, sizeof(prompt_cmd) - 1);
+    ipc_pipe_write(&tx_pipe, prompt, sizeof(prompt) - 1);
 
   } else if (ctrl == '\b' || ctrl == KEY_DELETE) {
     if (self->input_idx > 0) {
@@ -164,12 +163,11 @@ void setup(void)
   ipc_pipe_init(&tx_pipe, tx_buf, sizeof(tx_buf),
                 tx_wake_cb, NULL);
 
+  process_new(&process_type_shell, &shell_proc);
   uart0_on_rx_complete(on_rx_complete);
   uart0_on_rx_error(on_rx_error);
   uart0_on_tx_complete(on_tx_complete);
   uart0_open(9600);
-
-  process_start(&shell_proc.base, NULL);
 }
 
 void loop(void)

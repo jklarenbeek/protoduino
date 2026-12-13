@@ -2,29 +2,9 @@
  * @file tui.h
  * @brief Unified include header for the protoduino TUI subsystem.
  *
- * Pulls in all TUI modules – layout, renderer, and scroll buffer – and
- * defines convenience macros for the declarative TUI DSL.
- *
- * Typical usage:
- *
- *   #include "tui/tui.h"
- *
- *   static tui_render_queue_t rq;
- *   static tui_scrollbuf_t   shell_buf;
- *   static mcurses_t         scr;
- *
- *   // ... init scr, shell_buf ...
- *
- *   tui_render_init(&rq);
- *   // push commands ...
- *   tui_render_flush(&rq, &scr);
- *
- * Once tui_layout.h is available, the TUI_BEGIN / TUI_END macros enable
- * a declarative style:
- *
- *   TUI_BEGIN(ctx) {
- *       // ... element declarations ...
- *   } TUI_END(ctx);
+ * Include <lib/tui/tui.h> for layout, scroll buffers and the damage
+ * renderer. Build with -DTUI_RENDER_MODE=TUI_RENDER_BUFFERED to use
+ * the optional row compositor and its UTF-8 width rules.
  *
  * Copyright (c) 2026 protoduino contributors.
  */
@@ -32,15 +12,12 @@
 #ifndef __TUI_H__
 #define __TUI_H__
 
-/* ---- Core TUI modules ---- */
-/* tui_layout.h is not yet available; guard the include so the umbrella
- * header compiles even before the layout module is written. */
-#if __has_include("tui_layout.h")
-#  include "tui_layout.h"
-#endif
-
+#include "tui_layout.h"
 #include "tui_render.h"
 #include "tui_scroll.h"
+#if TUI_RENDER_MODE == TUI_RENDER_BUFFERED
+#  include "tui_screen.h"
+#endif
 
 /* =========================================================================
  * Declarative layout API
@@ -61,9 +38,9 @@
  *     tui_compute_layout(&ctx);
  *     tui_render_frame(&ctx, &rq, &scr);
  *
- * (Earlier drafts also defined TUI_BEGIN/TUI_END wrappers here; they were
- * removed to avoid two competing declaration styles — use the form above,
- * which is what the examples and docs/tui.md describe.)
+ * For buffered output, replace the last call with one
+ * tui_screen_step(&screen, &ctx, &scr) per turn until TUI_SCREEN_DONE.
+ * See docs/tui.md for handling TX pressure and errors.
  */
 
 #endif /* __TUI_H__ */

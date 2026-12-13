@@ -1,5 +1,20 @@
-# TUI Roadmap — Option C: Full Virtual Terminal
-### Future Evolution Path · UTF-8 Virtual Screen Buffer · Diff Rendering
+# TUI rendering campaign
+
+## Router
+
+[Optimization order 09](optimization-campaign.md#09-optional-screen-diffs)
+delivered optional screen diffs. The [public API](tui.md#76-optional-screen-diffs)
+uses `tui_screen_t`, a saved screen and one scratch row. The original
+`vt_screen_t` design below describes a larger, independently editable
+terminal. Its proposed APIs and cost estimates remain design notes.
+
+Orders **01–03** passed their host and simulator checks. Take
+[order 04](#5-implementation-tasks) next. An unchanged buffered frame
+sends zero bytes, yet the [timing sketch](optimization-campaign.md#time-per-frame-and-per-call)
+spent 4,496 simulated µs on ATmega2560, 501 on RP2040 and 173 on RP2350
+rebuilding the rows. [Protosim 08d–08e](optimization-campaign.md#rp2350-terminal-rendering)
+restored all eleven RP2350 frames on Linux and Windows under Wine.
+See [section 7](#7-compatibility) for the application interface.
 
 ---
 
@@ -17,7 +32,10 @@
 
 ## 1. Overview
 
-The TUI library is currently implemented as **Option B: Damage-Tracked Pipeline**. This roadmap describes **Option C: Full Virtual Terminal** — the next evolutionary step that adds a complete UTF-8 virtual screen buffer between the layout engine and the terminal.
+Option B is the default damage-tracked pipeline. Option C now has a
+row-based implementation. Sections 1–4 preserve the initial estimates
+and design for a full virtual terminal, including features outside the
+implemented subset.
 
 > **Where Option B stands.** Part of what Option C would bring, Option B now
 > does without a screen buffer. Measured on the 12 × 40 screen of
@@ -41,12 +59,12 @@ The TUI library is currently implemented as **Option B: Damage-Tracked Pipeline*
 
 ### Option B vs Option C
 
-| Aspect | Option B (Current) | Option C (Future) |
+| Aspect | Option B | Original Option C proposal |
 |---|---|---|
 | **Rendering model** | Element-level dirty flags. Renderer redraws entire elements via mcurses calls. | Per-cell dirty flags. Renderer diffs the virtual screen against previous state and emits minimal VT sequences. |
 | **Granularity** | Element (a whole header bar, body panel, etc.) | Single character cell |
 | **Overdraw** | Possible when elements overlap or share borders | Zero overdraw — each cell is written at most once per frame |
-| **Double-width chars** | Handled by mcurses (no cell tracking) | Tracked in cell buffer — correct cursor positioning for CJK |
+| **Double-width chars** | One column per rune | Tracked in cell buffer — correct cursor positioning for CJK |
 | **Hit testing** | Requires walking element tree | Direct lookup: `screen[y][x]` → element ID |
 | **RAM cost** | ~26 bytes per element (small) | ~7 bytes per cell × 80×24 = 13,440 bytes (large) |
 | **Best for** | AVR (2–8KB SRAM), simple UIs | Parts with RAM to spare, complex UIs, mouse support; an ATmega2560 at small screen sizes (4.3) |
@@ -61,7 +79,7 @@ flowchart LR
         mcurses["mcurses"]
     end
 
-    subgraph "Option C (future)"
+    subgraph "Original Option C proposal"
         layout2["tui_layout"]
         compose["tui_compose\n(write to vt_screen)"]
         screen["vt_screen_t\n(UTF-8 cell buffer)"]
@@ -235,10 +253,10 @@ Buffer      = 1,920 × 7 = 13,440 bytes
 
 With scroll buffer (16×80): **~15,840 bytes**
 
-> ⚠️ **RAM** — A full 80×24 screen with 7-byte cells needs about 14.6 KB:
-> that is a part with 32 KB or more, which protoduino does not build for yet
-> (it is an AVR library). On AVR, Option C means a smaller screen and a
-> smaller cell (4.3). It rules out the ATmega328P (2 KB).
+> These figures estimate the original seven-byte design. The implemented
+> six-byte cells with a scratch row need 12,000 bytes for 80×24. The
+> [measured comparison](optimization-campaign.md#09-optional-screen-diffs)
+> includes the rest of the firmware for a 40×12 screen.
 
 ### 4.3 Smaller screen sizes
 
@@ -266,73 +284,39 @@ flags (dirty, wide, continuation) make a cell of 4 bytes instead of 7:
 
 ## 5. Implementation Tasks
 
-### Phase 1: Core vt_screen
+| Order | Depends on | Status | Acceptance gate |
+|---|---|---|---|
+| 01 | Optimization 01, 06 | Verified in simulation | Compose text, borders, backgrounds and scroll rows into caller-owned storage. Verify all eleven frames against full redraws on ATmega2560, RP2040 and RP2350. Preserve the Uno default. |
+| 02 | 01 | Verified on host | Check wide cells, clipped and malformed UTF-8, bounded combining marks, style changes and overlap. Resume from a full ring and recover from a failed drain. |
+| 03 | 01–02 | Verified in simulation | Measure flash, static RAM, bytes per frame and longest render step. Compare both modes on a 40×12 screen. |
+| 04 | 03 | Ready | Evaluate faster idle frames. Exercise removed and moved elements, in-place text updates and scroll contents before skipping a comparison. Retain the single-row budget. |
+| 05 | 02 | Open | Evaluate extended grapheme sequences with terminal-specific widths and bounded storage. Test clipping and cursor positions on real terminals. |
+| 06 | 02 | Open | Evaluate an independent cell-editing API for clear, line drawing and scroll operations. Measure extra RAM against the scratch-row design. |
+| 07 | 06 | Open | Add optional SGR 1006 mouse reporting and hit testing. Compare a cell-to-element table with layout traversal. Charge no RAM to keyboard-only builds. |
+| 08 | 03 | Needs hardware | Compare simulator estimates against boards and UART captures at 9,600, 115,200 and 1,000,000 baud. Include scheduler latency under back-pressure. |
 
-- [ ] Design `vt_cell_t` struct with UTF-8 native storage (4-byte inline, no rune conversion)
-- [ ] Design `vt_screen_t` struct with flat cell array and metadata
-- [ ] Implement `vt_screen_init()` — zero-fill cells, set dimensions
-- [ ] Implement `vt_screen_put_char()` — write single UTF-8 char to cell, set dirty
-- [ ] Implement `vt_screen_put_str()` — write UTF-8 string, handle multi-byte sequences, measure display width
-- [ ] Implement `vt_screen_clear()` and `vt_screen_clear_rect()` — fill with space + attr
-- [ ] Implement `vt_screen_scroll_up()` / `vt_screen_scroll_down()` — memmove cell rows
-- [ ] Implement `vt_screen_hline()` / `vt_screen_vline()` — border drawing helpers
-- [ ] Unit tests for all cell operations on host GCC / protosim
-
-### Phase 2: Diff flush engine
-
-- [ ] Implement dirty-cell scanner — row-major scan order
-- [ ] Implement run coalescing — merge consecutive dirty cells into output runs
-- [ ] Implement attribute-break detection within runs
-- [ ] Implement `vt_screen_flush()` — emit VT sequences via mcurses for dirty runs
-- [ ] Implement `dirty_count` maintenance — O(1) early-out when zero
-- [ ] Benchmark: measure bytes emitted vs naive full-screen redraw
-- [ ] Unit tests for coalescing edge cases (run boundaries, row transitions, attribute changes)
-
-### Phase 3: TUI integration
-
-- [ ] Implement `tui_compose_to_screen()` — walk element tree, write to vt_screen instead of mcurses
-- [ ] Implement border composition — draw box-drawing chars into vt_screen cells
-- [ ] Implement text composition — write element text into cell buffer with clipping
-- [ ] Implement scroll buffer composition — render visible scroll lines into cells
-- [ ] Integrate with `tui_render_frame()` as alternative backend
-- [ ] Add compile-time switch: `TUI_RENDER_BUFFERED` vs `TUI_RENDER_DAMAGE`
-
-### Phase 4: Advanced features
-
-- [ ] Support double-width CJK characters in cell buffer (wide + continuation flags)
-- [ ] Support combining characters (diacritics) — extend `utf8[4]` to `utf8[6]` if needed
-- [ ] Add mouse event support — SGR 1006 mouse protocol
-- [ ] Implement hit-test: `vt_screen_hittest(scr, y, x)` → element ID from cell lookup table
-- [ ] Add optional element-ID-per-cell overlay array for hit testing (2 bytes/cell extra)
-
-### Phase 5: Performance
-
-- [ ] Performance benchmark: cycles per render frame on ARM Cortex-M0+
-- [ ] Performance benchmark: cycles per render frame on ATmega2560 (40×12 screen)
-- [ ] Measure UART utilisation: bytes/frame at 9600, 115200, and 1M baud
-- [ ] Optimise run coalescing with SIMD-style dirty scanning (4 cells at a time)
-- [ ] Profile memory access patterns for cache efficiency on ARM
-
----
+The row compositor compares final cells directly, which prevents a parent
+fill followed by a child repaint from generating spurious changes. It
+keeps one saved copy and a row under construction. No per-cell dirty bits
+or dirty counter are needed. A clean frame still costs a comparison pass.
 
 ## 6. Target Hardware
 
-### 6.1 Primary targets
+### 6.1 Measured configurations
 
-| Board | MCU | RAM | Screen Size | Notes |
-|---|---|---|---|---|
-| Adafruit Feather M0 | SAMD21 | 32KB | 80×24 | Primary ARM target |
-| STM32 Blue Pill | STM32F103 | 20KB | 60×16 | Possible with reduced screen |
-| ESP32 DevKit | ESP32 | 520KB | 80×40+ | No memory constraints |
-| Raspberry Pi Pico | RP2040 | 264KB | 80×40+ | Excellent Option C platform |
-| Native / Protosim | Host GCC | unlimited | any | Testing and development |
-| Arduino Mega | ATmega2560 | 8KB | 40×12, 60×16 with care | With the compact cell of 4.3 |
+| Board | Mode | 40×12 demo static RAM |
+|---|---|---:|
+| Uno, ATmega328P | Damage | 1,443 B |
+| Mega, ATmega2560 | Damage / buffered | 4,161 / 6,606 B |
+| Pico, RP2040 | Damage / buffered | 5,896 / 7,996 B |
+| Pico 2, RP2350 | Damage / buffered | 5,540 / 7,640 B |
 
-The ARM boards above are where the roadmap could go. protoduino builds for
-AVR only today (`library.properties`, the clock and UART drivers), so they
-need a port first, and the ARM benchmarks of Phase 5 wait for it.
+These are complete linked examples. Leave room for the stack and for
+application state. A 60×16 buffer alone needs 6,120 bytes, so it leaves
+little space for a Mega application. SAMD21, STM32 and ESP32 ports are
+outside these measurements.
 
-### 6.2 Not suitable
+### 6.2 Not suitable for the 40×12 buffered demo
 
 | Board | MCU | RAM | Reason |
 |---|---|---|---|
@@ -372,52 +356,23 @@ tui_end_layout(&tui);
 
 tui_compute_layout(&tui);
 
-/* Option B: direct damage-tracked render */
 #if TUI_RENDER_MODE == TUI_RENDER_DAMAGE
     tui_render_frame(&tui, &rq, &scr);
-#endif
-
-/* Option C: compose to vt_screen, then diff-flush */
-#if TUI_RENDER_MODE == TUI_RENDER_BUFFERED
-    tui_compose_to_screen(&tui, &vscreen);
-    vt_screen_flush(&vscreen, &scr);
+#else
+    /* First row. Resume with the same arguments on later turns. */
+    tui_screen_result_t result = tui_screen_step(&screen, &tui, &scr);
 #endif
 ```
-
-> The `TUI_RENDER_MODE` / `tui_compose_to_screen` / `vt_screen_flush` symbols
-> above are **Option C roadmap** — not yet implemented. See the note in §1.
 
 ### 7.2 Compile-time selection
 
-```c
-/* In protoduino_config.h or your project config: */
+Apply `-DTUI_RENDER_MODE=TUI_RENDER_BUFFERED` across the build, allocate
+`TUI_SCREEN_CELLS(rows, cols)` entries of type `tui_cell_t` and initialize
+`screen` with `tui_screen_init`. Use the [return values](tui.md#76-optional-screen-diffs)
+to schedule further work. Keep the current frame stable until completion.
+The [working example](../examples/7-text-ui/22-tui-render/22-tui-render.ino)
+shows both builds.
 
-/* Option B: element-level damage tracking (default) */
-#define TUI_RENDER_MODE  TUI_RENDER_DAMAGE
-
-/* Option C: full virtual screen buffer */
-// #define TUI_RENDER_MODE  TUI_RENDER_BUFFERED
-```
-
-### 7.3 Runtime detection (future)
-
-A possible future enhancement is runtime backend selection for systems that support both modes:
-
-```c
-/* Not yet implemented — future consideration */
-tui_set_render_mode(&tui, TUI_RENDER_BUFFERED);
-```
-
-This would allow a single firmware binary to adapt to available RAM at startup (e.g., detect board variant via fuse bits or external SRAM).
-
-### 7.4 Migration path
-
-| From | To | Effort |
-|---|---|---|
-| Option B → Option C | Add `vt_screen_t` + cell array allocation. Change one `#define`. | Minimal — API unchanged. |
-| Option C → Option B | Remove cell array. Change one `#define`. | Minimal — API unchanged. |
-| Custom mcurses code → Option B | Refactor manual `move`/`addstr` calls into `TUI()` macros. | Medium — layout redesign. |
-
----
-
-*Protoduino TUI Roadmap · Option C: Full Virtual Terminal · Future Development Reference*
+Removing that flag restores the damage renderer's original sizing rules.
+Use the normal render queue and `tui_render_frame` in that build. Runtime
+mode switching and independent cell editing remain outside the API.

@@ -264,6 +264,10 @@ void addch_ex(mcurses_t *scr, uint_fast8_t ch);
  */
 void addch_utf8_ex(mcurses_t *scr, const char *utf8, uint_fast8_t len);
 
+/** Write one already measured cell, including any combining bytes, and
+ *  advance by one or two terminal columns. */
+void addcell_utf8_ex(mcurses_t *scr, const char *utf8, uint8_t len, uint8_t columns);
+
 /** Write a null-terminated RAM UTF-8 string at the current cursor position.
  *  Bytes are streamed directly to the TX pipe (zero-copy where possible). */
 void addstr_ex(mcurses_t *scr, const char *s);

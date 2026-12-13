@@ -17,6 +17,8 @@
  *   like for anything else, and everybody else runs meanwhile.
  * - The first conversion after the input is selected is thrown away: the
  *   reference needs to settle.
+ * - With ADC_CONF_ASYNC=1 on AVR, give adc the same adc_bus_t as the
+ *   other vcc and sense processes. They then take turns on the ADC.
  * - Needs the tick (sys/tick.h).
  */
 
@@ -34,29 +36,40 @@
  * divider reads what is on GP29. */
 #include "hardware/adc.h"
 #else
-#include <avr/io.h>
+#include <cpu/avr/adc.h>
+#if ADC_CONF_ASYNC
+#include <sys/adc.h>
+#ifndef VCC_CONF_SETTLE
+#define VCC_CONF_SETTLE 1000
+#endif
+#endif
 
-// the 1.1 V reference as input, the supply as reference
-#if defined(__AVR_ATtiny85__) || defined(__AVR_ATtiny45__) || defined(__AVR_ATtiny25__)
-#define VCC_ADMUX 0x0C
-#elif defined(__AVR_ATmega2560__) || defined(__AVR_ATmega1280__)
-#define VCC_ADMUX (_BV(REFS0) | 0x1E)
-#elif defined(__AVR_ATmega328P__) || defined(__AVR_ATmega328__) || defined(__AVR_ATmega168__) || defined(__AVR_ATmega168P__)
-#define VCC_ADMUX (_BV(REFS0) | 0x0E)
-#else
+#ifndef ADC_SUPPLY_MUX
 #error "vcc: no reference channel known for this part"
 #endif
+#define VCC_ADMUX ADC_SUPPLY_MUX
 #endif /* CC_ARCH_RP2 */
+
+#if defined(__AVR__) && ADC_CONF_ASYNC
+#define VCC_ADC_FIELDS adc_bus_t *adc;
+#else
+#define VCC_ADC_FIELDS uint8_t pass;
+#endif
 
 PROCESS_DEFINE(vcc, "vcc", 3,
   struct timer period;
-  uint8_t      pass;      /* the first conversion is thrown away */
+  VCC_ADC_FIELDS
   char         text[6];
 );
+#undef VCC_ADC_FIELDS
 
 PROCESS_THREAD(vcc, ev, data)
 {
   process_vcc_t *self = PROCESS_SELF(vcc);
+  uint8_t tenths;
+#if !defined(CC_ARCH_RP2)
+  uint16_t reading;
+#endif
   (void)ev;
   (void)data;
 
@@ -70,12 +83,14 @@ PROCESS_THREAD(vcc, ev, data)
     timer_reset(&self->period);
 
 #if defined(CC_ARCH_RP2)
-    {
-      /* a conversion takes 2 microseconds: no need to let go meanwhile */
-      adc_init();
-      adc_gpio_init(29);
-      adc_select_input(3);
-      uint8_t tenths = (uint8_t)(((uint32_t)adc_read() * 99u + 2048u) / 4096u); /* 3 x 3.3 V x 10, rounded */
+    adc_init();
+    adc_gpio_init(29);
+    adc_select_input(3);
+    tenths = (uint8_t)(((uint32_t)adc_read() * 99u + 2048u) / 4096u); /* 3 x 3.3 V x 10, rounded */
+#else
+#if ADC_CONF_ASYNC
+    if (!self->adc) continue;
+    PROCESS_WAIT_UNTIL(adc_bus_read(self->adc, pt_process, VCC_ADMUX, VCC_CONF_SETTLE, &reading));
 #else
     ADMUX = VCC_ADMUX;
     for (self->pass = 0; self->pass < 2; self->pass++)
@@ -83,22 +98,18 @@ PROCESS_THREAD(vcc, ev, data)
       ADCSRA = _BV(ADEN) | _BV(ADSC) | _BV(ADPS2) | _BV(ADPS1) | _BV(ADPS0);
       PROCESS_WAIT_EVENT_UNTIL(!(ADCSRA & _BV(ADSC)));
     }
-
-    {
-      uint16_t reading = ADC;
-      uint8_t tenths = reading ? (uint8_t)(11264u / reading) : 0; /* 1.1 * 1024 * 10 */
-#endif
-
-      self->text[0] = (char)('0' + tenths / 10);
-      self->text[1] = '.';
-      self->text[2] = (char)('0' + tenths % 10);
-      self->text[3] = 'V';
-      self->text[4] = '\r';
-      self->text[5] = '\n';
-    }
-#if !defined(CC_ARCH_RP2)
+    reading = ADC;
     ADCSRA = 0; /* the ADC is off between two measurements */
 #endif
+    tenths = reading ? (uint8_t)(11264u / reading) : 0; /* 1.1 * 1024 * 10 */
+#endif
+
+    self->text[0] = (char)('0' + tenths / 10);
+    self->text[1] = '.';
+    self->text[2] = (char)('0' + tenths % 10);
+    self->text[3] = 'V';
+    self->text[4] = '\r';
+    self->text[5] = '\n';
 
     if (pt_process->has_pipeout)
       PROCESS_PIPE_WRITE(self->text, sizeof(self->text));
@@ -106,7 +117,9 @@ PROCESS_THREAD(vcc, ev, data)
 
   /* ended, perhaps in the middle of a conversion: the ADC is switched off */
   PT_FINALLY(&pt_process->pt)
-#if !defined(CC_ARCH_RP2)
+#if defined(__AVR__) && ADC_CONF_ASYNC
+  adc_bus_cancel(self->adc, pt_process);
+#elif !defined(CC_ARCH_RP2)
   ADCSRA = 0;
 #endif
 

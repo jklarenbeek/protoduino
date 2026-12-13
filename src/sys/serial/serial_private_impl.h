@@ -68,6 +68,28 @@ static int_fast16_t CC_TMPL_FN(on_tx_complete)(void)
     : -1;
 }
 
+#if PROCESS_CONF_PIPELINES > 0
+/* Use the UART's existing byte supplier for one drain, without a second
+ * callback pointer per port. Re-enable TX even if the last IRQ has already
+ * emptied the ring. On RP2 this can call the supplier immediately. */
+void CC_TMPL_FN(tx_arm_refill)(uart_on_tx_complete_fn supplier)
+{
+  CC_ATOMIC_RESTORE()
+  {
+    CC_TMPL2_FN(on_tx_complete)(supplier);
+    CC_TMPL2_FN(tx_enable_int)();
+  }
+}
+
+int_fast16_t CC_TMPL_FN(tx_drain)(void)
+{
+  int_fast16_t byte = CC_TMPL_FN(on_tx_complete)();
+  if (byte < 0)
+    CC_TMPL2_FN(on_tx_complete)(CC_TMPL_FN(on_tx_complete));
+  return byte;
+}
+#endif
+
 void CC_TMPL_FN(on_recieved)(const serial_onrecieved_fn callback)
 {
   CC_TMPL_VAR(onrecieved_callback) = callback;

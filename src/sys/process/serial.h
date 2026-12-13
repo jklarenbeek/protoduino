@@ -7,10 +7,11 @@
 //
 // USAGE
 // -----
-// 1. Set the desired baud rate then start the device:
+// 1. Register the device, then set the baud rate before process_run().
+//    process_new() clears the instance. Leave baud at zero for the default.
 //
-//      serial_process0_proc.baud = UART_BAUD_9600;
 //      process_new(&process_type_serial_process0, &serial_process0_proc);
+//      serial_process0_proc.baud = UART_BAUD_9600;
 //
 // 2. Connect a user process's pipein/pipeout to the device:
 //
@@ -25,11 +26,11 @@
 // 3. Use standard pipeline API in the user process:
 //      PROCESS_PIPE_READ, PROCESS_PIPE_WRITE, ipc_pipe_available, etc.
 //
-// BUFFER SIZES (override in protoduino-config.h or before including):
+// BUFFER SIZES (set in protoduino-config.h or for every translation unit):
 //   #define PROCESS_SERIAL_RX_BUF_SIZE  64
 //   #define PROCESS_SERIAL_TX_BUF_SIZE  96
 //
-// DEFAULT BAUD (override before process_new):
+// DEFAULT BAUD (override for the entire build):
 //   #define PROCESS_SERIAL_DEFAULT_BAUD UART_BAUD_9600
 
 #ifndef __PROCESS_SERIAL_H__
@@ -38,6 +39,9 @@
 #include <protoduino.h>
 #include <sys/process.h>
 #include <sys/serial.h>
+
+/* The hardware driver is independent of the process pipe adapter. */
+#if PROCESS_CONF_PIPELINES > 0
 #include <sys/ipc.h>
 
 // ---------------------------------------------------------------------------
@@ -58,13 +62,12 @@
 
 // ---------------------------------------------------------------------------
 // Per-instance struct type (same layout for all UARTs).
-// Declared here so user code can read/write the `baud` field before calling
-// process_new(). The actual definition is in the .c files.
+// The singleton instance is defined in the corresponding .c file.
 // ---------------------------------------------------------------------------
 
 typedef struct {
   struct process base;        /* MUST be first – §6.7.2.1 */
-  uint32_t       baud;        /* Set before process_new() – 0 → default */
+  uint32_t       baud;        /* Set between process_new() and INIT, 0 → default */
   uint8_t        rx_buf[PROCESS_SERIAL_RX_BUF_SIZE];
   uint8_t        tx_buf[PROCESS_SERIAL_TX_BUF_SIZE];
   ipc_pipe_t     rx_pipe;
@@ -168,4 +171,5 @@ extern serial_process_t serial_process3_proc;
 
 #endif /* HAVE_HW_UART3 */
 
+#endif /* PROCESS_CONF_PIPELINES > 0 */
 #endif /* __PROCESS_SERIAL_H__ */

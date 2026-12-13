@@ -168,15 +168,6 @@ static inline struct process *loader_start(uint8_t slot, struct process *line)
   return &loader_proc.base;
 }
 
-/* Raise an error in the loader process. PT_RAISE() takes effect on the next
- * turn of the thread, and a process only gets a turn when somebody asks for
- * one. */
-#define LOADER_RAISE(err) \
-  do { \
-    process_poll(pt_process); \
-    PT_RAISE(&pt_process->pt, (err)); \
-  } while (0)
-
 PROCESS_THREAD(loader, ev, data)
 {
   process_loader_t *self = PROCESS_SELF(loader);
@@ -194,13 +185,13 @@ PROCESS_THREAD(loader, ev, data)
   /* Somebody has to program the pages, the slot has to be free and the
    * file has to come from somewhere. */
   if (!loader_has_thread() || !flash_is_writable())
-    LOADER_RAISE(ERR_INIT_NOSUP);
+    PROCESS_RAISE(ERR_INIT_NOSUP);
   if (self->slot >= MODULE_CONF_SLOTS
       || module_is_installed(self->slot)
       || module_process(self->slot)->state != PROCESS_STATE_NONE)
-    LOADER_RAISE(ERR_STATE_LOCKED);
+    PROCESS_RAISE(ERR_STATE_LOCKED);
   if (!pt_process->has_pipein || !pt_process->has_pipeout)
-    LOADER_RAISE(ERR_PIPE_BROKEN);
+    PROCESS_RAISE(ERR_PIPE_BROKEN);
 
   /* The file may touch this slot only, and has to name this kernel build. */
   elf_load_init(load,
@@ -254,14 +245,14 @@ PROCESS_THREAD(loader, ev, data)
   while (PT_ISRUNNING(self->state));
 
   if (self->state == PT_EXITED)
-    LOADER_RAISE(ERR_CONN_TIMEOUT);
+    PROCESS_RAISE(ERR_CONN_TIMEOUT);
   if (self->state != PT_ENDED)
-    LOADER_RAISE(self->state);
+    PROCESS_RAISE(self->state);
 
   /* The file is in the slot. It has to be a module that can run here. */
   self->state = module_check(self->slot);
   if (self->state != ERR_SUCCESS)
-    LOADER_RAISE(self->state);
+    PROCESS_RAISE(self->state);
 
   /* Enter it into the module table, then start it like any process type.
    * The workspace is free again by now and serves as the page buffer. */
@@ -271,14 +262,14 @@ PROCESS_THREAD(loader, ev, data)
   else
     module_start(self->slot);
 
-  PT_CATCHANY(&pt_process->pt)
+  PROCESS_CATCHANY()
   {
     /* End with the error: the scheduler passes it to the error logger. */
     self->state = (uint8_t)PT_ERROR_STATE;
-    PT_THROW(&pt_process->pt, self->state);
+    PROCESS_RETHROW();
   }
 
-  PT_FINALLY(&pt_process->pt)
+  PROCESS_FINALLY()
   {
     /* Give the line back to whoever read from it before. */
     if (self->line != NULL && self->previous != NULL)

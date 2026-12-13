@@ -1,48 +1,101 @@
-#!/bin/bash
-# test_tui.sh - the TUI in the simulator.
-#
-#   tools/test_tui.sh
-#
-# 22-tui-render is built twice: as it is, and with -DTUI22_FULL_REDRAW, which
-# redraws everything in every frame. Both run in protosim; every screen of the
-# first has to be the screen of the second, cell for cell, and frames that
-# change little have to send little. Then 25-tui-robust runs its own checks.
-# Needs avr-gcc, node and protosim (PROTOSIM=<path to bin/protosim>).
-HERE="$(cd "$(dirname "$0")" && pwd)"; cd "$HERE/.."
-SIM="${PROTOSIM:-$HERE/../../protosim/bin/protosim}"
-[ -x "$SIM" ] || { echo "no protosim at $SIM: build it, or set PROTOSIM"; exit 2; }
-O=tools/out; mkdir -p $O; fails=0
-RUN="-m atmega328p -f 16000000 --warp --exit-on-uart <DONE> --max-steps 900000000"
-
-build() { bash tools/build_sketch.sh "$@" 2>/dev/null | tail -n 1; }
-
-# the defaults differ: a log of 6 lines on a part with 2 KB of RAM, 16 on the Mega
-for mcu in atmega328p atmega2560; do
-  echo "== 22-tui-render: partial redraws against full ones, $mcu =="
-  RUN="-m $mcu -f 16000000 --warp --exit-on-uart <DONE> --max-steps 900000000"
-  build $mcu 16000000 examples/7-text-ui/22-tui-render/22-tui-render.ino -DTUI22_FULL_REDRAW
-  mv $O/22-tui-render-$mcu.elf $O/22-tui-render-full-$mcu.elf
-  build $mcu 16000000 examples/7-text-ui/22-tui-render/22-tui-render.ino
-  "$SIM" $O/22-tui-render-full-$mcu.elf $RUN --uart0-out $O/tui-full-$mcu.txt > /dev/null 2>&1
-  "$SIM" $O/22-tui-render-$mcu.elf $RUN --uart0-out $O/tui-$mcu.txt > /dev/null 2>&1
-  # B: nothing changed; D: one line more in the log; H: the status bar, rewritten in place
-  if node tools/vt-compare.mjs 12 40 $O/tui-$mcu.txt $O/tui-full-$mcu.txt --budget B=0 --budget D=24 --budget H=80 $( [ $mcu = atmega328p ] && echo --budget F=0 ); then
-    echo "[PASS] every screen as a full redraw draws it, in the bytes the changes need"
-  else
-    echo "[FAIL] the screens or the byte counts above"; fails=$((fails + 1))
-  fi
-done
-RUN="-m atmega328p -f 16000000 --warp --exit-on-uart <DONE> --max-steps 900000000"
-
-echo "== 25-tui-robust, ATmega328P =="
-build atmega328p 16000000 examples/7-text-ui/25-tui-robust/25-tui-robust.ino
-"$SIM" $O/25-tui-robust-atmega328p.elf $RUN --uart0-out $O/tui-robust.txt > /dev/null 2>&1
-if grep -q "<DONE>" $O/tui-robust.txt && ! grep -q "^FAIL" $O/tui-robust.txt; then
-  echo "[PASS] $(grep -c '^PASS' $O/tui-robust.txt) checks"
-else
-  echo "[FAIL]"; grep "^FAIL" $O/tui-robust.txt | sed 's/^/       /'; fails=$((fails + 1))
+#!/usr/bin/env bash
+# Host checks always run. Default to the AVR examples, or select host, avr, rp2.
+# RP2 needs PICO_SDK_PATH and arm-none-eabi-gcc. Set SANITIZE=1 for host checks.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+flags=(-std=gnu11 -O2 -Wall -Wextra -Werror -Wno-parentheses -Wno-comment
+       -Wno-implicit-fallthrough -Isrc -Isrc/sys -DTUI_RENDER_MODE=TUI_RENDER_BUFFERED)
+if [[ ${SANITIZE:-0} == 1 ]]; then
+    flags+=(-fsanitize=address,undefined -fno-omit-frame-pointer)
 fi
+for bytes in 4 8; do
+    "${CC:-cc}" "${flags[@]}" -DTUI_SCREEN_GLYPH_BYTES="$bytes" tools/tests/tui_screen.c \
+        src/lib/tui/{tui_layout,tui_scroll,tui_screen}.c src/lib/text/{utf8,rune16,rune32,mcurses,ansi}.c \
+        src/sys/ipc.c -o "$tmp/screen"
+    "$tmp/screen"
+done
 
-echo
-[ $fails -eq 0 ] && echo "all passed" || echo "$fails failed"
-exit $fails
+sim="${PROTOSIM:-../protosim/bin/protosim}"
+out=tools/out
+demo=examples/7-text-ui/22-tui-render/22-tui-render.ino
+
+# Compile and run before comparing anything. A failed build must never
+# fall through to a stale ELF or a previous UART capture.
+capture() {
+    local sketch=$1 path=$2 name
+    shift 2
+    name=${sketch##*/}
+    bash "${builder[@]}" "$sketch" "$@" > "$tmp/build.log" 2>&1 ||
+        { tail -20 "$tmp/build.log"; exit 1; }
+    tail -1 "$tmp/build.log"
+    "$sim" "$out/${name%.ino}-$chip.elf" "${target[@]}" --warp --exit-on-uart '<DONE>' \
+        --run-ms 30000 --uart0-out "$path" > "$tmp/sim.log" 2>&1 ||
+        { tail -12 "$tmp/sim.log"; exit 1; }
+    grep -q '<DONE>' "$path"
+    if grep -q 'FAIL' "$path"; then echo "FAIL in $path"; exit 1; fi
+}
+
+test_target() {
+    local chip=$1 mode
+    local -a target=() baud=() budget=() builder
+    if [[ $chip == rp2040 || $chip == rp2350 ]]; then
+        builder=(tools/build_rp2.sh "$chip")
+        baud=(-DTUI22_BAUD=UART_BAUD_115200)
+    else
+        builder=(tools/build_sketch.sh "$chip" 16000000)
+        target=(-m "$chip" -f 16000000)
+    fi
+    echo "== $chip, full and damage-tracked =="
+    capture "$demo" "$out/tui-full-$chip.txt" "${baud[@]}" -DTUI22_FULL_REDRAW
+    mv "$out/22-tui-render-$chip.elf" "$out/22-tui-render-full-$chip.elf"
+    if [[ $chip != atmega328p ]]; then
+        capture "$demo" "$out/tui-screen-$chip.txt" "${baud[@]}" -DTUI_RENDER_MODE=TUI_RENDER_BUFFERED
+        mv "$out/22-tui-render-$chip.elf" "$out/22-tui-render-screen-$chip.elf"
+    else
+        budget=(--budget F=0)
+    fi
+    capture "$demo" "$out/tui-$chip.txt" "${baud[@]}"
+    node tools/vt-compare.mjs 12 40 "$out/tui-$chip.txt" "$out/tui-full-$chip.txt" \
+        --frames ABCDEFGHIJK --budget B=0 --budget D=24 --budget H=80 "${budget[@]}"
+    if [[ $chip == atmega328p ]]; then
+        capture examples/7-text-ui/25-tui-robust/25-tui-robust.ino "$out/tui-robust.txt"
+        local checks
+        checks=$(grep -c '^PASS' "$out/tui-robust.txt" || true)
+        (( checks >= 19 )) || { echo "Only $checks of 19 robustness checks passed"; exit 1; }
+        echo "PASS $checks robustness checks"
+        return
+    fi
+
+    echo "== $chip, buffered against full redraw =="
+    node tools/vt-compare.mjs 12 40 "$out/tui-screen-$chip.txt" "$out/tui-full-$chip.txt" \
+        --frames ABCDEFGHIJK --budget A=800 --budget B=0 --budget C=15 --budget D=19 \
+        --budget E=138 --budget F=182 --budget G=127 --budget H=20 \
+        --budget I=107 --budget J=109 --budget K=115
+    for mode in DAMAGE BUFFERED; do
+        echo "== $chip, $mode renderer =="
+        capture tools/tests/tui_bench.ino "$out/tui-bench-$chip-$mode.txt" "-DTUI_RENDER_MODE=TUI_RENDER_$mode"
+        grep -q '^PASS' "$out/tui-bench-$chip-$mode.txt"
+        cat "$out/tui-bench-$chip-$mode.txt"
+        echo
+    done
+}
+
+for arch in "${@:-avr}"; do
+    case "$arch" in
+        host) ;;
+        avr) test_target atmega328p; test_target atmega2560 ;;
+        rp2)
+            test_target rp2040
+            test_target rp2350
+            # A terminal can look right even when a short line leaks
+            # extra NULs. Compare the complete streams on both chips.
+            for prefix in tui-full tui tui-screen; do
+                cmp "$out/$prefix-rp2040.txt" "$out/$prefix-rp2350.txt"
+            done
+            echo "PASS identical RP2040 and RP2350 terminal output" ;;
+        *) echo "usage: $0 [host] [avr] [rp2]" >&2; exit 2 ;;
+    esac
+done
+echo "all passed"

@@ -291,7 +291,8 @@ static void shell_line_log(process_shell_t *s, const struct error_info *e)
   shell_eol(s);
 }
 
-// the commands that act on one process or module; 1 when it worked
+// Command results: 0 on failure, 1 on success, 2 while loading.
+#define SHELL_REPLIED 3
 #if SHELL_CONF_READONLY
 static uint8_t shell_command(process_shell_t *s, struct process *self, uint8_t cmd)
 {
@@ -378,6 +379,18 @@ static uint8_t shell_command(process_shell_t *s, struct process *self, uint8_t c
     len = shell_word(s, 2, &word);
     if (pipe == NULL || len == 0)
       return 0;
+#if PROCESS_CONF_CORES > 1
+    /* A remote filter can start writing to our terminal before this
+     * thread returns. Publish the entire reply before waking it. */
+    if (p->core != PROCESS_CORE()) {
+      static const uint8_t reply[] = "\r\nok\r\n> ";
+      if (!self->has_pipeout ||
+          !ipc_pipe_write_pair(self->pipeout, reply, sizeof(reply) - 1,
+                               pipe, (const uint8_t *)word, strlen(word)))
+        return 0;
+      return SHELL_REPLIED;
+    }
+#endif
     ipc_pipe_write(pipe, (const uint8_t *)word, strlen(word));
     return 1;
   }
@@ -497,6 +510,13 @@ static void shell_key(process_shell_t *s, struct process *self)
     else
     {
       c = shell_command(s, self, c);
+#if PROCESS_CONF_CORES > 1
+      if (c == SHELL_REPLIED) {
+        s->n = 0; /* the reply includes the initial line ending */
+        s->list = SHELL_SAY_NOTHING;
+        return;
+      }
+#endif
       s->list = c == 2 ? SHELL_SAY_LOADING : c ? SHELL_SAY_OK : SHELL_SAY_NO;
     }
     return;

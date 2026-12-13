@@ -213,7 +213,16 @@ JS
       "0x0008: 40 40 40 40 40 40 40 ff" " 1e 1e 1e 1e 1e 1e 1e ff"
   fi
   "$SIM" $E -m $mcu -f 8000000 --warp --vcc 3000 --adc temp:322 --run-ms 640000 > $O/sim.log 2>&1
-  seen "asleep all but a few milliseconds of ten minutes: $(grep -o 'asleep.*' $O/sim.log)" $O/sim.log "asleep 99.99%"
+  # A shorter wake on the ATtiny25 rounds 99.995% sleep to 100.00%.
+  # Check the measured interval and awake time, including the lower bound.
+  if awk '$1 == "[SLEEP]" && $5 >= 640000 && $8 > 0 && $8 * 10000 <= $5 { ok=1 }
+          END { exit !ok }' "$O/sim.log"; then
+    echo "[PASS] $(grep -o 'asleep.*' "$O/sim.log")"
+  else
+    echo "[FAIL] expected at least 99.99% sleep over 640 seconds on $mcu"
+    tail -n 5 "$O/sim.log"
+    fails=$((fails + 1))
+  fi
 
   echo "== 53-regulator on the $mcu: $how =="
   build $mcu 8000000 examples/6-attiny/53-regulator/53-regulator.ino
