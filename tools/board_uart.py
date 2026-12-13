@@ -65,6 +65,15 @@ def describe(label, result):
           f"{waits} TX waits, {passes} peer passes")
 
 
+def save_recording(args, speed):
+    if args.save.exists():
+        raise FileExistsError(args.save)
+    raw = record(args.port, speed, args.timeout)
+    with args.save.open("xb") as output:
+        output.write(raw)
+    return raw
+
+
 def compare(ref, raw):
     if not ref.chip:
         raise ValueError("rebuild the UART2 reference before comparing captures")
@@ -101,7 +110,8 @@ def matrix(references, captures):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("reference", type=Path)
+    parser.add_argument("reference", type=Path, nargs="?")
+    parser.add_argument("--bus-report", action="store_true", help="record a PINS report at 9600 baud")
     parser.add_argument("--baud", type=int)
     parser.add_argument("--peer", type=int, choices=(0, 1))
     parser.add_argument("--chip", choices=("atmega2560", "rp2040", "rp2350"))
@@ -115,6 +125,17 @@ def main():
     if bool(args.port) != bool(args.save) or not 0 < args.timeout <= 300:
         parser.error("use --port with --save and a positive timeout up to 300 seconds")
     try:
+        if args.bus_report:
+            if not args.port or args.reference or args.baud or args.chip or args.peer is not None:
+                parser.error("--bus-report takes --port and --save without a reference")
+            raw = save_recording(args, 9600)
+            if not re.fullmatch(rb"PINS (?:atmega328p|atmega2560|rp2040|rp2350) "
+                                rb"(?:I2C|SPI|GPIO) [0-9 ]+\nPASS\n<DONE>", raw):
+                raise ValueError(f"missing or failed PINS report, saved raw bytes in {args.save}")
+            print(raw.decode("ascii"))
+            return
+        if not args.reference:
+            parser.error("supply a simulator reference or use --bus-report")
         if args.matrix:
             if args.baud is not None or args.peer is not None or args.chip:
                 parser.error("--matrix checks every target, baud and peer setting")
@@ -124,12 +145,10 @@ def main():
         if args.port:
             if not ref.chip:
                 raise ValueError("rebuild the UART2 reference before recording")
-            if args.save.exists():
-                raise FileExistsError(args.save)
-            raw = record(args.port, ref.speed, args.timeout)
-            with args.save.open("xb") as output:
-                output.write(raw)
+            raw = save_recording(args, ref.speed)
         elif args.capture:
+            if args.reference.samefile(args.capture):
+                raise ValueError("the recording points to its own reference")
             raw = args.capture.read_bytes()
         else:
             return

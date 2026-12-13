@@ -165,7 +165,10 @@ python3 tools/board_uart.py "tools/out/$name" --capture "tools/out/measured/$nam
 python3 tools/board_uart.py tools/out --matrix tools/out/measured
 ```
 
-The [checker](../tools/board_uart.py) compares the terminal bytes and
+The [board verification campaign](board-verification.md) includes
+offline HEX and UF2 conversion and checks a TX trace against every
+8N1 character to measure the line rate. The
+[checker](../tools/board_uart.py) compares the terminal bytes and
 checks the frame order, declared rate, event counts and peer activity.
 Real timings may differ. It reports both timing deltas. A pseudo-terminal
 replay passed all eleven captures. Eight altered or incomplete recordings

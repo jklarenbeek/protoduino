@@ -120,6 +120,12 @@ the bus pins alone. Reserve `BUS_FIXTURE=1` for simulation, where the
 test samples direction bits and expects an address NACK. Electrical
 timing and sensor measurements require a board.
 
+For combined register transactions, use the separate
+[03a board probe](board-verification.md#03a-register-reads-and-recovery). A second pair of
+open-drain pins can provide known replies or just hold the lines for
+the recovery and timeout tests. The checker reads the UART result
+and a two-channel digital CSV export from the same run.
+
 ## Supply a driver
 
 The callback receives `(context, op, out, in)`. Keep it bounded. Never

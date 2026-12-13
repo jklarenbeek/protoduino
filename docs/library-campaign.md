@@ -15,7 +15,9 @@ passed **07** on seven simulated targets. The [shell campaign](shell-campaign.md
 devices. [Orders 09 and 10](#09-and-10-streamed-input) passed on four simulated targets.
 [Order 11b](#11b-topic-delivery) passed in simulation. The remaining library gates concern physical buses.
 The [GPIO I²C and native SPI drivers](#03a-and-03c-controller-checks) are available.
-Keep board verification in **03a** and **03c** respectively.
+Use the [board verification campaign](board-verification.md) for
+**03a** and **03c**. The simulator controls and trace checks passed.
+Both orders still require physical captures.
 The [generated UTF-8 matcher](optimization-campaign.md#generated-dfa-and-interrupt-polls)
 passed optimization order **08** in simulation.
 
@@ -655,8 +657,38 @@ four modes and both bit orders. AVR checked all seven clock choices.
 RP2 checked the rate ceiling and received `96 53` in hex through PL022
 loopback. Protosim v1.0.7 returned `ff ff` for both RP2 chips.
 
-**Next gate.** Leave `BUS_FIXTURE` off. Capture a real I²C repeated START,
-final NACK, STOP and bus recovery. Measure SCK, both selects and both
-data pins through a cancelled exchange on AVR and RP2. Check the first
-byte after cancellation and repeat with two competing clients. Simulated
-register checks cannot establish electrical timing or peripheral behavior.
+### 03a and 03c board probes
+
+The sensor example separates its command and read with a conversion
+delay. The native SPI example submits one request at a time. Use
+[board_bus.ino](../tools/tests/board_bus.ino) for the repeated START and
+competing client checks. The default `BOARD_BUS=0` leaves the pins alone.
+Modes 1, 2 and 3 select I²C, native SPI and software SPI. Changes are
+confined to the test sketches and tools. Existing applications pay no
+additional flash or RAM cost.
+
+Run `bash tools/test_board_bus.sh host avr rp2` to build the pin images
+and separate model images. Only the latter run in Protosim. The table
+gives flash / static RAM in bytes for pin images and the longest
+simulated probe step in µs for the three model images, excluding UART.
+
+| Target | I²C | Native SPI | GPIO SPI | Model step µs in the same order |
+|---|---|---|---|---|
+| ATmega328P | 4476 / 163 | 2872 / 157 | 3064 / 171 | 56 / 56 / 84 |
+| ATmega2560 | 4710 / 163 | 3028 / 157 | 3226 / 171 | 56 / 56 / 88 |
+| RP2040 | 12800 / 1652 | 10980 / 1664 | 10732 / 1672 | 4 / 3 / 5 |
+| RP2350 | 12024 / 1288 | 10160 / 1300 | 9928 / 1308 | 3 / 3 / 3 |
+
+On Protosim v1.0.10 all twelve model reports matched byte for byte
+on Linux and Windows under isolated Wine 11.23. The GPIO models use
+virtual wires. The AVR native model checks queue completion without
+assuming a jumper. The RP2 native model uses internal loopback.
+Host tests record the sketch's GPIO transitions and check altered
+traces, including missing ACKs, stale data, clock limits and a
+cancellation that came too late. Simulated timings cannot establish
+which edge a hardware controller reached at cancellation.
+
+**Next gate.** Use the [pin images and recording guide](board-verification.md).
+Keep raw UART reports, physical traces and instrument settings together.
+Check both register reads with the pin responder and an external device.
+Record both SPI drivers with two clients on AVR and RP2.
