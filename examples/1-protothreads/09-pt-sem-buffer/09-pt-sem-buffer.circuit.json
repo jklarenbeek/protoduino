@@ -1,0 +1,25 @@
+{
+  "$circuit": "0.1",
+  "title": "The hungry buffer",
+  "vcc": 5,
+  "tickUs": 1031,
+  "lesson": {
+    "target": "atmega328p",
+    "hz": 16000000,
+    "ms": 8250,
+    "baud": 9600,
+    "question": "Can an item be consumed before it is produced?",
+    "observe": "Use F2 to follow the item numbers through the semaphore buffer."
+  },
+  "components": {
+    "TX4": {"kind": "tx-bit", "a": "flash", "value": 4, "x": 1, "y": 1},
+    "TX0": {"kind": "tx-bit", "a": "tail", "value": 0, "x": 1, "y": 3},
+    "R1": {"kind": "resistor", "a": "flash", "b": "flashOut", "value": 330, "x": 4, "y": 1},
+    "Flash": {"kind": "lamp", "a": "flashOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R3": {"kind": "resistor", "a": "tail", "b": "tailOut", "value": 1000, "x": 4, "y": 3},
+    "Tail": {"kind": "capacitor", "a": "tailOut", "b": "GND", "value": 1.25e-06, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "arduino-cli", "fqbn": "arduino:avr:uno"}
+  }
+}

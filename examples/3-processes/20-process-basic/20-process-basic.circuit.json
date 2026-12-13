@@ -1,0 +1,26 @@
+{
+  "$circuit": "0.1",
+  "title": "The tiny command desk",
+  "vcc": 5,
+  "tickUs": 27,
+  "lesson": {
+    "target": "atmega328p",
+    "hz": 16000000,
+    "ms": 220,
+    "baud": 9600,
+    "send": "hello\r",
+    "question": "When does the command become a line?",
+    "observe": "Check F2, then Connect and type a word. Finish with Enter."
+  },
+  "components": {
+    "TX5": {"kind": "tx-bit", "a": "flash", "value": 5, "x": 1, "y": 1},
+    "TX0": {"kind": "tx-bit", "a": "tail", "value": 0, "x": 1, "y": 3},
+    "R1": {"kind": "resistor", "a": "flash", "b": "flashOut", "value": 330, "x": 4, "y": 1},
+    "Flash": {"kind": "lamp", "a": "flashOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R3": {"kind": "resistor", "a": "tail", "b": "tailOut", "value": 1000, "x": 4, "y": 3},
+    "Tail": {"kind": "capacitor", "a": "tailOut", "b": "GND", "value": 1.25e-06, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch"}
+  }
+}

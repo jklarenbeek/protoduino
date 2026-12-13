@@ -1,0 +1,25 @@
+{
+  "$circuit": "0.1",
+  "title": "A fan for the greenhouse",
+  "vcc": 5,
+  "tickUs": 7,
+  "lesson": {
+    "target": "attiny85",
+    "hz": 8000000,
+    "ms": 96,
+    "baud": 9600,
+    "soft": true,
+    "question": "How does the duty cycle depend on the sensor?",
+    "observe": "At 2.5 V expect about 60% on PB4. Compare Heat at 1 V and 4.5 V."
+  },
+  "components": {
+    "Heat": {"kind": "source", "a": "heat", "value": 2.5, "x": 1, "y": 1},
+    "Probe": {"kind": "adc", "a": "heat", "channel": 3, "x": 4, "y": 1},
+    "PB4": {"kind": "output", "a": "fan", "pin": "B4", "x": 1, "y": 3},
+    "R3": {"kind": "resistor", "a": "fan", "b": "fanOut", "value": 330, "x": 4, "y": 3},
+    "Fan": {"kind": "lamp", "a": "fanOut", "b": "GND", "value": 680, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch"}
+  }
+}

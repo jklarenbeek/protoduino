@@ -1,0 +1,25 @@
+{
+  "$circuit": "0.1",
+  "title": "Dot matrix printer",
+  "vcc": 5,
+  "tickUs": 185,
+  "lesson": {
+    "target": "atmega328p",
+    "hz": 16000000,
+    "ms": 2800,
+    "baud": 115200,
+    "question": "What does the dots module do with a digit?",
+    "observe": "F2 shows growing rows. A dot sets bit 5, a line feed clears it."
+  },
+  "components": {
+    "TX5": {"kind": "tx-bit", "a": "flash", "value": 5, "x": 1, "y": 1},
+    "TX1": {"kind": "tx-bit", "a": "tail", "value": 1, "x": 1, "y": 3},
+    "R1": {"kind": "resistor", "a": "flash", "b": "flashOut", "value": 330, "x": 4, "y": 1},
+    "Flash": {"kind": "lamp", "a": "flashOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R3": {"kind": "resistor", "a": "tail", "b": "tailOut", "value": 1000, "x": 4, "y": 3},
+    "Tail": {"kind": "capacitor", "a": "tailOut", "b": "GND", "value": 1.2e-07, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch"}
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "$circuit": "0.1",
+  "title": "The half-second heartbeat",
+  "vcc": 5,
+  "tickUs": 268,
+  "lesson": {
+    "target": "atmega328p",
+    "hz": 16000000,
+    "ms": 2150,
+    "baud": 9600,
+    "question": "Does the LED toggle or pulse for every byte?",
+    "observe": "PB5 runs the lamp. The lower branch remembers it for about 100 ms."
+  },
+  "components": {
+    "PB5": {"kind": "output", "a": "heart", "pin": "B5", "x": 1, "y": 1},
+    "C3": {"kind": "capacitor", "a": "pulse", "b": "GND", "value": 1e-05, "x": 7, "y": 3},
+    "R1": {"kind": "resistor", "a": "heart", "b": "heartOut", "value": 330, "x": 4, "y": 1},
+    "Heart": {"kind": "lamp", "a": "heartOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R3": {"kind": "resistor", "a": "heart", "b": "pulse", "value": 10000, "x": 4, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch"}
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "$circuit": "0.1",
+  "title": "Three little runners",
+  "vcc": 5,
+  "tickUs": 437,
+  "lesson": {
+    "target": "atmega328p",
+    "hz": 16000000,
+    "ms": 3500,
+    "baud": 9600,
+    "question": "Which runner gets a second turn first?",
+    "observe": "Press F2 for the order. The lamp follows the low bit of each printed byte."
+  },
+  "components": {
+    "TX0": {"kind": "tx-bit", "a": "flash", "value": 0, "x": 1, "y": 1},
+    "TX5": {"kind": "tx-bit", "a": "tail", "value": 5, "x": 1, "y": 3},
+    "R1": {"kind": "resistor", "a": "flash", "b": "flashOut", "value": 330, "x": 4, "y": 1},
+    "Flash": {"kind": "lamp", "a": "flashOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R3": {"kind": "resistor", "a": "tail", "b": "tailOut", "value": 1000, "x": 4, "y": 3},
+    "Tail": {"kind": "capacitor", "a": "tailOut", "b": "GND", "value": 1.25e-06, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch"}
+  }
+}

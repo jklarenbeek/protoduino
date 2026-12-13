@@ -1,0 +1,25 @@
+{
+  "$circuit": "0.1",
+  "title": "Rune atlas",
+  "vcc": 5,
+  "tickUs": 268,
+  "lesson": {
+    "target": "atmega2560",
+    "hz": 16000000,
+    "ms": 2150,
+    "baud": 9600,
+    "question": "Do all Unicode code points take the same space?",
+    "observe": "Watch the conformance totals in F2. The lamps follow the report bytes."
+  },
+  "components": {
+    "TX7": {"kind": "tx-bit", "a": "flash", "value": 7, "x": 1, "y": 1},
+    "TX6": {"kind": "tx-bit", "a": "tail", "value": 6, "x": 1, "y": 3},
+    "R1": {"kind": "resistor", "a": "flash", "b": "flashOut", "value": 330, "x": 4, "y": 1},
+    "Flash": {"kind": "lamp", "a": "flashOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R3": {"kind": "resistor", "a": "tail", "b": "tailOut", "value": 1000, "x": 4, "y": 3},
+    "Tail": {"kind": "capacitor", "a": "tailOut", "b": "GND", "value": 1.25e-06, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch"}
+  }
+}

@@ -1,5 +1,8 @@
 // file: ./src/dbg/print.c
 
+#ifdef ARDUINO
+#include <Arduino.h>  // delay takes an unsigned long, including on 16-bit AVR
+#endif
 #include "print.h"
 #include "../sys/serial.h"
 

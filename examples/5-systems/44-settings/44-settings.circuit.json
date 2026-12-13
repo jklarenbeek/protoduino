@@ -1,0 +1,24 @@
+{
+  "$circuit": "0.1",
+  "title": "Stored rhythm",
+  "vcc": 5,
+  "tickUs": 281,
+  "lesson": {
+    "target": "atmega328p",
+    "hz": 16000000,
+    "ms": 2250,
+    "baud": 9600,
+    "question": "How long is the light on with the default settings?",
+    "observe": "Measure PB5 against a one-second period. The capacitor fades slowly."
+  },
+  "components": {
+    "PB5": {"kind": "output", "a": "pulse", "pin": "B5", "x": 1, "y": 1},
+    "C3": {"kind": "capacitor", "a": "slow", "b": "GND", "value": 2.2e-05, "x": 7, "y": 3},
+    "R1": {"kind": "resistor", "a": "pulse", "b": "pulseOut", "value": 330, "x": 4, "y": 1},
+    "Pulse": {"kind": "lamp", "a": "pulseOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R3": {"kind": "resistor", "a": "pulse", "b": "slow", "value": 10000, "x": 4, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch"}
+  }
+}

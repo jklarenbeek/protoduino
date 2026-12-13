@@ -1,0 +1,25 @@
+{
+  "$circuit": "0.1",
+  "title": "Button drummer",
+  "vcc": 5,
+  "tickUs": 100,
+  "lesson": {
+    "target": "atmega328p",
+    "hz": 16000000,
+    "ms": 540,
+    "baud": 9600,
+    "question": "How long before a press reaches the lamp?",
+    "observe": "Compare active-low D2 with PB5. Raise Beat to 80 Hz and test debounce."
+  },
+  "components": {
+    "Beat": {"kind": "clock", "a": "key", "value": 5, "x": 1, "y": 1},
+    "PD2": {"kind": "input", "a": "key", "pin": "D2", "x": 4, "y": 1},
+    "Level": {"kind": "led", "a": "key", "x": 7, "y": 1},
+    "PB5": {"kind": "output", "a": "drum", "pin": "B5", "x": 1, "y": 3},
+    "R3": {"kind": "resistor", "a": "drum", "b": "drumOut", "value": 330, "x": 4, "y": 3},
+    "Drum": {"kind": "lamp", "a": "drumOut", "b": "GND", "value": 680, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch"}
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "$circuit": "0.1",
+  "title": "One bell, two doors",
+  "vcc": 5,
+  "tickUs": 10,
+  "lesson": {
+    "target": "attiny85",
+    "hz": 8000000,
+    "ms": 10,
+    "baud": 9600,
+    "question": "Can two listeners hear the same startup post?",
+    "observe": "Expect both doors lit and the error light dark. No UART is needed."
+  },
+  "components": {
+    "PB0": {"kind": "output", "a": "east", "pin": "B0", "x": 1, "y": 1},
+    "PB1": {"kind": "output", "a": "west", "pin": "B1", "x": 1, "y": 2},
+    "PB2": {"kind": "output", "a": "error", "pin": "B2", "x": 1, "y": 3},
+    "R1": {"kind": "resistor", "a": "east", "b": "eastOut", "value": 330, "x": 4, "y": 1},
+    "East": {"kind": "lamp", "a": "eastOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R2": {"kind": "resistor", "a": "west", "b": "westOut", "value": 330, "x": 4, "y": 2},
+    "West": {"kind": "lamp", "a": "westOut", "b": "GND", "value": 680, "x": 7, "y": 2},
+    "R3": {"kind": "resistor", "a": "error", "b": "errorOut", "value": 330, "x": 4, "y": 3},
+    "Error": {"kind": "lamp", "a": "errorOut", "b": "GND", "value": 680, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch", "defines": ["IPC_CONF_ROUTES=2", "IPC_MSG_MAX_ARGS=1", "PROCESS_CONF_NO_PROCESS_NAMES=1", "PROCESS_CONF_PIPELINES=0"]}
+  }
+}

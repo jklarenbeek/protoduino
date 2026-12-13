@@ -1,0 +1,25 @@
+{
+  "$circuit": "0.1",
+  "title": "Greenhouse display",
+  "vcc": 5,
+  "tickUs": 90,
+  "lesson": {
+    "target": "atmega2560",
+    "hz": 16000000,
+    "ms": 720,
+    "baud": 9600,
+    "question": "Can a display and sensor take turns on one bus?",
+    "observe": "F2 reports the SHT3x and SSD1306 exercise. Both devices live in the sketch."
+  },
+  "components": {
+    "TX7": {"kind": "tx-bit", "a": "flash", "value": 7, "x": 1, "y": 1},
+    "TX0": {"kind": "tx-bit", "a": "tail", "value": 0, "x": 1, "y": 3},
+    "R1": {"kind": "resistor", "a": "flash", "b": "flashOut", "value": 330, "x": 4, "y": 1},
+    "Flash": {"kind": "lamp", "a": "flashOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R3": {"kind": "resistor", "a": "tail", "b": "tailOut", "value": 1000, "x": 4, "y": 3},
+    "Tail": {"kind": "capacitor", "a": "tailOut", "b": "GND", "value": 1.25e-06, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch"}
+  }
+}

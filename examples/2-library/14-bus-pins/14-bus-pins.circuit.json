@@ -1,0 +1,31 @@
+{
+  "$circuit": "0.1",
+  "title": "SPI tag team",
+  "vcc": 5,
+  "tickUs": 5,
+  "lesson": {
+    "target": "atmega328p",
+    "hz": 16000000,
+    "ms": 55,
+    "baud": 9600,
+    "question": "Can both active-low chip selects take turns?",
+    "observe": "Look for short dark pulses. F2 reports the hardware SPI loopback test."
+  },
+  "components": {
+    "PB2": {"kind": "output", "a": "selecta", "pin": "B2", "x": 1, "y": 1},
+    "PB1": {"kind": "output", "a": "selectb", "pin": "B1", "x": 1, "y": 2},
+    "TX6": {"kind": "tx-bit", "a": "report", "value": 6, "x": 1, "y": 3},
+    "R1": {"kind": "resistor", "a": "selecta", "b": "selectaOut", "value": 330, "x": 4, "y": 1},
+    "SelectA": {"kind": "lamp", "a": "selectaOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R2": {"kind": "resistor", "a": "selectb", "b": "selectbOut", "value": 330, "x": 4, "y": 2},
+    "SelectB": {"kind": "lamp", "a": "selectbOut", "b": "GND", "value": 680, "x": 7, "y": 2},
+    "R3": {"kind": "resistor", "a": "report", "b": "reportOut", "value": 330, "x": 4, "y": 3},
+    "Report": {"kind": "lamp", "a": "reportOut", "b": "GND", "value": 680, "x": 7, "y": 3}
+  },
+  "devices": {
+    "Return": {"kind": "spi-loopback", "port": 0}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch", "defines": ["BUS_PINS=2"]}
+  }
+}

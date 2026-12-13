@@ -128,17 +128,21 @@ void loop() {
 - **Virtual UART** connects to a local PTY on Linux and macOS or a loopback TCP port on Windows.
 - **GDB Integration**: Connect `avr-gdb` directly to the simulator for source-level step-debugging.
 
-### Getting Started with Simulation
-Most examples in this repository include a `.ino` file. These folders also define a virtual circuit (e.g., an Arduino Uno) that loads your compiled `.hex` or `.elf` file.
+### Getting started with simulation
 
-1. **Install Protosim**: Follow the instructions at [jklarenbeek/protosim](https://github.com/jklarenbeek/protosim).
-2. **Compile your sketch**: Ensure you generate an `.elf` file (contains debugging symbols).
-3. **Launch the simulator**:
-   ```bash
-   # Run a simulation using an example circuit
-   protosim examples/1-protothreads/01-pt-wait-one-basic/01-pt-wait-one-basic.elf
-   ```
-4. On Windows, use PuTTY in raw mode with the printed TCP port or [run a scripted shell session](./docs/rp2.md#windows-uart).
+All 53 sketches have a [circuit lesson](./examples/README.md#circuit-lessons).
+Build the Protosim worker and editor with `make GUI=1` in the Protosim
+checkout. Then run these commands from Protoduino.
+
+```sh
+python3 tools/circuit_examples.py --build 40-shell
+../protosim/bin/protosim-circuit examples/5-systems/40-shell/40-shell.circuit.json tools/out/40-shell-atmega328p.elf
+```
+
+Press F2 to see how the ticker was connected to the LED. Choose Connect
+to restart the firmware, then type `join ticker blink` and press Enter.
+Use F2 to return to the circuit while the shell is running. For a separate
+terminal, see [Windows UART](./docs/rp2.md#windows-uart).
 
 ---
 
@@ -184,7 +188,7 @@ Most examples in this repository include a `.ino` file. These folders also defin
 - `boot/`: The bootloader and the script that builds it.
 - `ld/`: Linker script of a loadable module.
 - `tools/`: Host tools: build a module, talk to a shell, build and test sketches for the simulator.
-- `examples/`: A course in seven tracks, from a single protothread to a system that loads modules and to appliances on an ATtiny ([overview](./examples/README.md)).
+- `examples/`: A course in eight tracks, from a single protothread to a system that loads modules and to appliances on an ATtiny ([overview](./examples/README.md)).
 - `docs/`: In-depth technical references and specifications.
 
 ---

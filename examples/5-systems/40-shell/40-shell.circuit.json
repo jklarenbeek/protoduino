@@ -1,0 +1,26 @@
+{
+  "$circuit": "0.1",
+  "title": "Mission control",
+  "vcc": 5,
+  "tickUs": 193,
+  "lesson": {
+    "target": "atmega328p",
+    "hz": 16000000,
+    "ms": 1550,
+    "baud": 115200,
+    "send": "join ticker blink\ripc\r",
+    "question": "Can a command make a lamp blink?",
+    "observe": "F2 shows the new connection. Connect and try join ticker blink yourself."
+  },
+  "components": {
+    "PB5": {"kind": "output", "a": "blink", "pin": "B5", "x": 1, "y": 1},
+    "TX0": {"kind": "tx-bit", "a": "reply", "value": 0, "x": 1, "y": 3},
+    "R1": {"kind": "resistor", "a": "blink", "b": "blinkOut", "value": 330, "x": 4, "y": 1},
+    "Blink": {"kind": "lamp", "a": "blinkOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R3": {"kind": "resistor", "a": "reply", "b": "replyOut", "value": 1000, "x": 4, "y": 3},
+    "Reply": {"kind": "capacitor", "a": "replyOut", "b": "GND", "value": 4e-07, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch"}
+  }
+}

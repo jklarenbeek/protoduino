@@ -2,6 +2,10 @@
 
 ## Router
 
+The [circuit lessons](../examples/README.md#circuit-lessons) cover all eight
+tracks. Their simulator results are separate from physical acceptance for
+orders 03a and 03c.
+
 Work alongside the [optimization campaign](optimization-campaign.md).
 The [button and encoder checks](#02-evidence-13-december-2026),
 [shared I²C checks](#03-evidence-13-december-2026),

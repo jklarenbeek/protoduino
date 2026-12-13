@@ -174,7 +174,7 @@ void loop()
      */
 #ifdef _WIN32
     Sleep(0);
-#elif defined(ARDUINO)
+#elif defined(ARDUINO) || defined(__AVR__)
     delay(2000);
 #else
     usleep(10);

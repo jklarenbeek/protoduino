@@ -1,0 +1,25 @@
+{
+  "$circuit": "0.1",
+  "title": "Catch me if you can",
+  "vcc": 5,
+  "tickUs": 975,
+  "lesson": {
+    "target": "atmega328p",
+    "hz": 16000000,
+    "ms": 7800,
+    "baud": 9600,
+    "question": "Where does control go after a catch?",
+    "observe": "Follow START and LOOP in F2. Find the longest pause between bursts."
+  },
+  "components": {
+    "TX1": {"kind": "tx-bit", "a": "flash", "value": 1, "x": 1, "y": 1},
+    "TX6": {"kind": "tx-bit", "a": "tail", "value": 6, "x": 1, "y": 3},
+    "R1": {"kind": "resistor", "a": "flash", "b": "flashOut", "value": 330, "x": 4, "y": 1},
+    "Flash": {"kind": "lamp", "a": "flashOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R3": {"kind": "resistor", "a": "tail", "b": "tailOut", "value": 1000, "x": 4, "y": 3},
+    "Tail": {"kind": "capacitor", "a": "tailOut", "b": "GND", "value": 1.25e-06, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch"}
+  }
+}

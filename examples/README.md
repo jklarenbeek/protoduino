@@ -7,6 +7,84 @@ track each sketch adds one idea. The Arduino IDE shows the tracks as submenus of
 Every sketch starts with a comment that says what it demonstrates. The sketches
 of tracks 4 and 5 talk at 115200 baud unless their comment says otherwise.
 
+## Circuit lessons
+
+Each of the 53 sketches has a sibling `<sketch>.circuit.json`. Build
+[Protosim](https://github.com/jklarenbeek/protosim/blob/main/documents/circuits.md)
+1.0.19 or later with `make GUI=1`. The two programs run locally. Neither
+needs a physical board.
+
+From the Protoduino checkout, try a sunrise on an Uno.
+
+```sh
+python3 tools/circuit_examples.py --build 35-shared-adc
+../protosim/bin/protosim-circuit \
+  examples/4-modules/35-shared-adc/35-shared-adc.circuit.json \
+  tools/out/35-shared-adc-atmega328p.elf
+```
+
+The square wave charges a capacitor. The sketch reads the voltage on A0
+and toggles the porch light on PB5 as it crosses two thresholds. Press
+Space to freeze the traces. Move along the plot to compare the two
+voltages at the same instant. Try doubling the capacitance on a copy
+of the circuit and running it again.
+
+| Track | Experiment |
+| --- | --- |
+| 1 · Protothreads | Use F2 in 09 to follow items 0 through 31 through the bounded buffer. |
+| 2 · Library | In 14, compare the two active-low chip selects. An SPI loopback returns each byte. |
+| 3 · Processes | In 22-process-serial, connect and try lowercase input. Which bits change? |
+| 4 · Modules | Send a globe and a line feed to 39-records. One character costs four UTF-8 bytes. |
+| 5 · Systems | In 45, read the two subscriptions and find the same temperature at both readers. |
+| 6 · ATtiny | Change Heat in 53 to 1, 2.5 and 4.5 V. Compare the sampled duty on PB4. |
+| 7 · Text UI | In 21, use F2, Connect and then type `sram` and Enter at the command line. |
+| 8 · Multicore | Use 60 to stop the blinker on core 1 from the shell on core 0. |
+
+**F2** switches between the schematic and the built-in serial terminal.
+**Connect** restarts the simulated firmware for live input. Wait for the
+prompt on the half-duplex ATtiny85. Examples 50 and 52 speak a binary
+protocol. Their supplied request reads port status. Inspect the hex and
+bit display above the circuit. For a full host session use
+[the port client](../tools/port.mjs).
+
+A TX bit is a virtual latch driven by a bit of each UART0 output byte.
+The latch feeds a simulated load so a serial-only sketch also has a
+circuit to investigate. Its lamps do not represent extra board pins.
+The clock, lamps and RC parts are simulator components. The MCU reads
+and writes only the bindings named in the document. On ATtiny25/45/85,
+Protosim reconstructs the synchronous 8-bit OC1B signal from Timer1 and
+the compare register for this exercise. Treat duty as a sampled estimate.
+
+### Building and checking
+
+Run `python3 tools/circuit_examples.py` to check coverage without a
+compiler. Use `--build` with sketch folder names to build a selection
+or without names for the full course. It writes the normal
+`tools/out/<sketch>-<target>.elf` files. Profiles in
+`extensions.protoduino` select one of three known build paths.
+
+* AVR uses the [standalone builder](../tools/build_sketch.sh) with
+  avr-gcc, avr-libc and the listed defines. Mega and Uno use 16 MHz,
+  ATtiny85 uses 8 MHz.
+* 09 and 13 exercise the Arduino Uno core with `arduino-cli` and the
+  installed `arduino:avr` platform. 09 also builds with the standalone core.
+* 60 and 61 use [the RP2 builder](../tools/build_rp2.sh), CMake,
+  arm-none-eabi-gcc and `PICO_SDK_PATH` pointing to the Pico SDK.
+  These target RP2040 and RP2350 Arm respectively.
+
+A sketch may support other targets. The circuit selects one tested
+configuration, including the pin mapping and supply. No circuit metadata
+or desktop logic is linked into a sketch.
+
+After building all sketches, run the following command for one JSON
+result per example. Use a new directory for the recordings. Leave out
+`--record` for temporary traces or replace `--run` with `--check` to
+validate just the documents.
+
+```sh
+python3 ../protosim/scripts/circuit-examples.py --protoduino . --run --record /tmp/lesson-recordings
+```
+
 ## 1 Protothreads
 
 How a stackless thread works, without a scheduler: one function that returns

@@ -1,0 +1,25 @@
+{
+  "$circuit": "0.1",
+  "title": "One frame at a time",
+  "vcc": 5,
+  "tickUs": 231,
+  "lesson": {
+    "target": "atmega2560",
+    "hz": 16000000,
+    "ms": 1850,
+    "baud": 9600,
+    "question": "How much work goes into a canvas row?",
+    "observe": "F2 reports setup, lookup and row timings. Follow the output bursts."
+  },
+  "components": {
+    "TX4": {"kind": "tx-bit", "a": "flash", "value": 4, "x": 1, "y": 1},
+    "TX0": {"kind": "tx-bit", "a": "tail", "value": 0, "x": 1, "y": 3},
+    "R1": {"kind": "resistor", "a": "flash", "b": "flashOut", "value": 330, "x": 4, "y": 1},
+    "Flash": {"kind": "lamp", "a": "flashOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R3": {"kind": "resistor", "a": "tail", "b": "tailOut", "value": 1000, "x": 4, "y": 3},
+    "Tail": {"kind": "capacitor", "a": "tailOut", "b": "GND", "value": 1.25e-06, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch", "defines": ["TUI_RENDER_MODE=TUI_RENDER_BUFFERED", "TUI_MAX_ELEMENTS=4", "TUI_CONF_CANVAS=1", "TUI_CONF_MOUSE=1"]}
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "$circuit": "0.1",
+  "title": "Pico duet",
+  "vcc": 3.3,
+  "tickUs": 158,
+  "lesson": {
+    "target": "rp2040",
+    "ms": 1270,
+    "baud": 115200,
+    "send": "ps\r",
+    "question": "Can one core run a shell while the other blinks?",
+    "observe": "In F2, Connect and try stop blink. Return with F2 to inspect GP25."
+  },
+  "components": {
+    "GP25": {"kind": "output", "a": "beat", "pin": "GP25", "x": 1, "y": 1},
+    "TX0": {"kind": "tx-bit", "a": "reply", "value": 0, "x": 1, "y": 3},
+    "R1": {"kind": "resistor", "a": "beat", "b": "beatOut", "value": 330, "x": 4, "y": 1},
+    "Beat": {"kind": "lamp", "a": "beatOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R3": {"kind": "resistor", "a": "reply", "b": "replyOut", "value": 1000, "x": 4, "y": 3},
+    "Reply": {"kind": "capacitor", "a": "replyOut", "b": "GND", "value": 4.5e-07, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_rp2", "defines": ["PROCESS_CONF_CORES=2"]}
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "$circuit": "0.1",
+  "title": "Radio club",
+  "vcc": 5,
+  "tickUs": 31,
+  "lesson": {
+    "target": "atmega2560",
+    "hz": 16000000,
+    "ms": 250,
+    "baud": 9600,
+    "question": "Can topic 8 stay out of topic 7?",
+    "observe": "F2 reports the broker test. The lamps show the low bits of its verdict."
+  },
+  "components": {
+    "TX2": {"kind": "tx-bit", "a": "top", "value": 2, "x": 1, "y": 1},
+    "TX1": {"kind": "tx-bit", "a": "middle", "value": 1, "x": 1, "y": 2},
+    "TX0": {"kind": "tx-bit", "a": "bottom", "value": 0, "x": 1, "y": 3},
+    "R1": {"kind": "resistor", "a": "top", "b": "topOut", "value": 330, "x": 4, "y": 1},
+    "Top": {"kind": "lamp", "a": "topOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R2": {"kind": "resistor", "a": "middle", "b": "middleOut", "value": 330, "x": 4, "y": 2},
+    "Middle": {"kind": "lamp", "a": "middleOut", "b": "GND", "value": 680, "x": 7, "y": 2},
+    "R3": {"kind": "resistor", "a": "bottom", "b": "bottomOut", "value": 330, "x": 4, "y": 3},
+    "Bottom": {"kind": "lamp", "a": "bottomOut", "b": "GND", "value": 680, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch", "defines": ["IPC_CONF_CHANNELS=3", "IPC_CONF_SUBSCRIBERS=3", "IPC_CONF_BROKER=1"]}
+  }
+}

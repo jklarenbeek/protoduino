@@ -1,0 +1,26 @@
+{
+  "$circuit": "0.1",
+  "title": "Artificial sunrise",
+  "vcc": 5,
+  "tickUs": 300,
+  "lesson": {
+    "target": "atmega328p",
+    "hz": 16000000,
+    "ms": 2400,
+    "baud": 115200,
+    "question": "When does the porch light change state?",
+    "observe": "Compare ADC0 with PB5. Slow the sunrise by increasing the capacitor."
+  },
+  "components": {
+    "Eye": {"kind": "adc", "a": "sky", "channel": 0, "x": 1, "y": 2},
+    "PB5": {"kind": "output", "a": "porch", "pin": "B5", "x": 1, "y": 3},
+    "Sun": {"kind": "clock", "a": "day", "value": 1, "x": 1, "y": 1},
+    "R1": {"kind": "resistor", "a": "day", "b": "sky", "value": 1000, "x": 4, "y": 1},
+    "Cloud": {"kind": "capacitor", "a": "sky", "b": "GND", "value": 4.7e-05, "x": 7, "y": 1},
+    "R3": {"kind": "resistor", "a": "porch", "b": "porchOut", "value": 330, "x": 4, "y": 3},
+    "Porch": {"kind": "lamp", "a": "porchOut", "b": "GND", "value": 680, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch"}
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "$circuit": "0.1",
+  "title": "Empty hangars",
+  "vcc": 5,
+  "tickUs": 20,
+  "lesson": {
+    "target": "atmega328p",
+    "hz": 16000000,
+    "ms": 165,
+    "baud": 115200,
+    "send": "mods\r",
+    "question": "How many slots are ready for a module?",
+    "observe": "Read the free slots in F2. The lesson only asks the loader for its list."
+  },
+  "components": {
+    "TX6": {"kind": "tx-bit", "a": "flash", "value": 6, "x": 1, "y": 1},
+    "TX0": {"kind": "tx-bit", "a": "tail", "value": 0, "x": 1, "y": 3},
+    "R1": {"kind": "resistor", "a": "flash", "b": "flashOut", "value": 330, "x": 4, "y": 1},
+    "Flash": {"kind": "lamp", "a": "flashOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R3": {"kind": "resistor", "a": "tail", "b": "tailOut", "value": 1000, "x": 4, "y": 3},
+    "Tail": {"kind": "capacitor", "a": "tailOut", "b": "GND", "value": 1.2e-07, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch"}
+  }
+}

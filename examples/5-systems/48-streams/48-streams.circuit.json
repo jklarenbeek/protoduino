@@ -1,0 +1,25 @@
+{
+  "$circuit": "0.1",
+  "title": "Signals at sea",
+  "vcc": 5,
+  "tickUs": 88,
+  "lesson": {
+    "target": "atmega2560",
+    "hz": 16000000,
+    "ms": 710,
+    "baud": 9600,
+    "question": "What happens to a sentence with a bad checksum?",
+    "observe": "Read the parser verdict in F2. The NMEA stream is replayed internally."
+  },
+  "components": {
+    "TX6": {"kind": "tx-bit", "a": "flash", "value": 6, "x": 1, "y": 1},
+    "TX0": {"kind": "tx-bit", "a": "tail", "value": 0, "x": 1, "y": 3},
+    "R1": {"kind": "resistor", "a": "flash", "b": "flashOut", "value": 330, "x": 4, "y": 1},
+    "Flash": {"kind": "lamp", "a": "flashOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R3": {"kind": "resistor", "a": "tail", "b": "tailOut", "value": 1000, "x": 4, "y": 3},
+    "Tail": {"kind": "capacitor", "a": "tailOut", "b": "GND", "value": 1.25e-06, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch"}
+  }
+}

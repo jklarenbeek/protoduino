@@ -1,0 +1,26 @@
+{
+  "$circuit": "0.1",
+  "title": "The ticker workshop",
+  "vcc": 5,
+  "tickUs": 68,
+  "lesson": {
+    "target": "atmega2560",
+    "hz": 16000000,
+    "ms": 550,
+    "baud": 9600,
+    "send": "help ticker\r",
+    "question": "Can two tickers run at different speeds?",
+    "observe": "Read help ticker in F2. Connect and try run ticker slow 1000."
+  },
+  "components": {
+    "TX5": {"kind": "tx-bit", "a": "flash", "value": 5, "x": 1, "y": 1},
+    "TX4": {"kind": "tx-bit", "a": "tail", "value": 4, "x": 1, "y": 3},
+    "R1": {"kind": "resistor", "a": "flash", "b": "flashOut", "value": 330, "x": 4, "y": 1},
+    "Flash": {"kind": "lamp", "a": "flashOut", "b": "GND", "value": 680, "x": 7, "y": 1},
+    "R3": {"kind": "resistor", "a": "tail", "b": "tailOut", "value": 1000, "x": 4, "y": 3},
+    "Tail": {"kind": "capacitor", "a": "tailOut", "b": "GND", "value": 1.25e-06, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch"}
+  }
+}

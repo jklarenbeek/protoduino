@@ -5,6 +5,9 @@ on:
     paths:
       - .github/workflows/board-probes.yml
       - docs/tui.md
+      - examples/**
+      - src/dbg/print.c
+      - tools/circuit_examples.py
       - src/lib/bus/**
       - src/lib/tui/**
       - tools/board_*.py
@@ -27,6 +30,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Match every sketch to a circuit and build recipe
+        run: python3 tools/circuit_examples.py
       - name: Validate capture matching and reject damaged traces
         run: |
           bash tools/test_board_uart.sh host

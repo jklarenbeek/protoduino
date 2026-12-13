@@ -1,0 +1,28 @@
+{
+  "$circuit": "0.1",
+  "title": "Heartbeat guardian",
+  "vcc": 5,
+  "tickUs": 1400,
+  "lesson": {
+    "target": "attiny85",
+    "hz": 8000000,
+    "ms": 11200,
+    "baud": 9600,
+    "soft": true,
+    "question": "Can a steady heartbeat keep reset released?",
+    "observe": "PB2 ticks at 5 Hz. Slow it to 0.05 Hz and look for a low on PB3."
+  },
+  "components": {
+    "Pulse": {"kind": "clock", "a": "beat", "value": 5, "x": 1, "y": 1},
+    "PB3": {"kind": "drain", "a": "reset", "pin": "B3", "x": 1, "y": 2},
+    "PB2": {"kind": "input", "a": "beat", "pin": "B2", "x": 4, "y": 1},
+    "Bias": {"kind": "pullup", "a": "reset", "x": 4, "y": 2},
+    "Free": {"kind": "led", "a": "reset", "x": 7, "y": 2},
+    "PB4": {"kind": "output", "a": "alive", "pin": "B4", "x": 1, "y": 3},
+    "R3": {"kind": "resistor", "a": "alive", "b": "aliveOut", "value": 330, "x": 4, "y": 3},
+    "Alive": {"kind": "lamp", "a": "aliveOut", "b": "GND", "value": 680, "x": 7, "y": 3}
+  },
+  "extensions": {
+    "protoduino": {"builder": "build_sketch"}
+  }
+}
