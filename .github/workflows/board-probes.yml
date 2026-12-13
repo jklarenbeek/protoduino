@@ -4,11 +4,16 @@ on:
   push:
     paths:
       - .github/workflows/board-probes.yml
+      - docs/tui.md
       - src/lib/bus/**
+      - src/lib/tui/**
       - tools/board_*.py
+      - tools/build_sketch.sh
       - tools/test_board_*.sh
       - tools/tests/board_*
       - tools/tests/test_board_*
+      - tools/tests/test_tui_examples.py
+      - tools/tests/tui_bench.ino
   pull_request:
 
 permissions:
@@ -31,3 +36,13 @@ jobs:
           bash tools/test_bus_pins.sh host
           bash tools/test_i2c.sh host
           bash tools/test_spi.sh host
+      - name: Compile the TUI guide and board sketches with Ubuntu AVR GCC
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-avr avr-libc
+          avr-g++ --version
+          python3 tools/tests/test_tui_examples.py
+          bash tools/build_sketch.sh atmega2560 16000000 tools/tests/board_uart.ino \
+            -DTUI_RENDER_MODE=TUI_RENDER_BUFFERED -DTUI_MAX_ELEMENTS=8
+          bash tools/build_sketch.sh atmega2560 16000000 tools/tests/tui_bench.ino \
+            -DTUI_RENDER_MODE=TUI_RENDER_BUFFERED

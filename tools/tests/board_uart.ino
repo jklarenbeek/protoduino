@@ -91,11 +91,13 @@ static void number(uint32_t n)
 static bool render(uint8_t frame)
 {
   if (frame == 2) status[6] = '1';
+  tui_style_config_t style = {};
+  style.border = TUI_BORDER_DOUBLE;
   tui_begin_layout(&ui);
   TUI_CTX(&ui) {
     TUI(TUI_ID("root"),
         &(tui_layout_config_t){ .width = TUI_SIZING_GROW(), .height = TUI_SIZING_GROW() },
-        &(tui_style_config_t){ .border = TUI_BORDER_DOUBLE }) {
+        &style) {
       TUI_TEXT_P(PSTR("Temperature °C"), MCURSES_ATTR_BOLD);
       TUI_TEXT(status, MCURSES_ATTR_NORMAL);
     }

@@ -154,9 +154,9 @@ void render_ui(void) {
 
     TUI_CTX(&tui) {
         TUI(TUI_ID("root"),
-            &(tui_layout_config_t){ .direction = TUI_DIR_TOP_TO_BOTTOM,
-                                    .width  = TUI_SIZING_GROW(),
-                                    .height = TUI_SIZING_GROW() },
+            &(tui_layout_config_t){ .width  = TUI_SIZING_GROW(),
+                                    .height = TUI_SIZING_GROW(),
+                                    .direction = TUI_DIR_TOP_TO_BOTTOM },
             &(tui_style_config_t){ .attr = MCURSES_ATTR_NORMAL })
         {
             /* Header — fixed 1-row bar */
@@ -207,15 +207,12 @@ void render_ui(void) {
 > themselves; the container's `tui_style_config_t.attr` styles its background
 > fill and border. They are independent.
 
-> **C++ / `.ino` caveat.** Sketches compile as C++, and avr-g++ only accepts
-> designated initializers **in declaration order**, starting from the first
-> member, when the values are compound literals (the `TUI_SIZING_*` macros
-> are). So write `tui_layout_config_t` fields as `.width`, then `.height`,
-> then `.direction`/`.padding`/`.gap` — and include `.width` even if you only
-> need `.height` (e.g. `{ .width = TUI_SIZING_GROW(), .height = TUI_SIZING_FIXED(1) }`).
-> Out-of-order or `.width`-skipping forms fail with
-> *"sorry, unimplemented: non-trivial designated initializers"*. (Plain C does
-> not have this restriction.)
+> **Arduino sketches with AVR GCC 7.3** need fields in declaration order
+> without gaps. Start a layout with `.width` and `.height`, then add
+> `.direction`, `.padding` and `.gap` as needed. For a border, set
+> `.attr = MCURSES_ATTR_NORMAL` before `.border`. You can omit trailing
+> fields. Run `python3 tools/tests/test_tui_examples.py` to check the
+> layout examples with your installed `avr-g++`.
 
 ### 3.2 What happens under the hood
 
@@ -259,9 +256,9 @@ Layout fields live in `tui_layout_config_t`; the border lives in `tui_style_conf
 
 ```c
 TUI(TUI_ID("box"),
-    &(tui_layout_config_t){ .direction = TUI_DIR_TOP_TO_BOTTOM,
-                            .width   = TUI_SIZING_GROW(),
+    &(tui_layout_config_t){ .width   = TUI_SIZING_GROW(),
                             .height  = TUI_SIZING_GROW(),
+                            .direction = TUI_DIR_TOP_TO_BOTTOM,
                             .padding = 1,        /* uniform, all four sides */
                             .gap     = 0 },
     &(tui_style_config_t){ .attr   = MCURSES_ATTR_NORMAL,
@@ -295,12 +292,14 @@ TUI(TUI_ID("box"),
 #### Full-width header + body + footer
 
 ```c
-TUI(TUI_ID("root"), &(tui_layout_config_t){ .direction = TUI_DIR_TOP_TO_BOTTOM,
-                                             .width  = TUI_SIZING_GROW(),
-                                             .height = TUI_SIZING_GROW() }, NULL) {
-    TUI(TUI_ID("hdr"),  &(tui_layout_config_t){ .height = TUI_SIZING_FIXED(1) }, NULL) { /* ... */ }
-    TUI(TUI_ID("body"), &(tui_layout_config_t){ .height = TUI_SIZING_GROW()   }, NULL) { /* ... */ }
-    TUI(TUI_ID("ftr"),  &(tui_layout_config_t){ .height = TUI_SIZING_FIXED(1) }, NULL) { /* ... */ }
+TUI(TUI_ID("root"), &(tui_layout_config_t){ .width = TUI_SIZING_GROW(),
+                                             .height = TUI_SIZING_GROW(),
+                                             .direction = TUI_DIR_TOP_TO_BOTTOM }, NULL) {
+    const tui_layout_config_t bar = { .width = TUI_SIZING_GROW(), .height = TUI_SIZING_FIXED(1) };
+    const tui_layout_config_t body = { .width = TUI_SIZING_GROW(), .height = TUI_SIZING_GROW() };
+    TUI(TUI_ID("hdr"),  &bar,  NULL) { /* ... */ }
+    TUI(TUI_ID("body"), &body, NULL) { /* ... */ }
+    TUI(TUI_ID("ftr"),  &bar,  NULL) { /* ... */ }
 }
 ```
 
@@ -319,17 +318,23 @@ TUI(TUI_ID("root"), &(tui_layout_config_t){ .direction = TUI_DIR_TOP_TO_BOTTOM,
 #### Two-column layout (sidebar + content)
 
 ```c
-TUI(TUI_ID("root"), &(tui_layout_config_t){ .direction = TUI_DIR_TOP_TO_BOTTOM }, NULL) {
-    TUI(TUI_ID("hdr"), &(tui_layout_config_t){ .height = TUI_SIZING_FIXED(1) }, NULL) { /* ... */ }
+TUI(TUI_ID("root"), &(tui_layout_config_t){ .width = TUI_SIZING_GROW(),
+                                             .height = TUI_SIZING_GROW() }, NULL) {
+    const tui_layout_config_t bar = { .width = TUI_SIZING_GROW(), .height = TUI_SIZING_FIXED(1) };
+    TUI(TUI_ID("hdr"), &bar, NULL) { /* ... */ }
 
-    TUI(TUI_ID("cols"), &(tui_layout_config_t){ .direction = TUI_DIR_LEFT_TO_RIGHT,
-                                                .height = TUI_SIZING_GROW() }, NULL) {
-        TUI(TUI_ID("sidebar"), &(tui_layout_config_t){ .width = TUI_SIZING_FIXED(20) },
-                               &(tui_style_config_t){ .border = TUI_BORDER_SINGLE }) { /* ... */ }
-        TUI(TUI_ID("content"), &(tui_layout_config_t){ .width = TUI_SIZING_GROW() }, NULL) { /* ... */ }
+    TUI(TUI_ID("cols"), &(tui_layout_config_t){ .width = TUI_SIZING_GROW(),
+                                                .height = TUI_SIZING_GROW(),
+                                                .direction = TUI_DIR_LEFT_TO_RIGHT }, NULL) {
+        TUI(TUI_ID("sidebar"), &(tui_layout_config_t){ .width = TUI_SIZING_FIXED(20),
+                                                       .height = TUI_SIZING_GROW() },
+                               &(tui_style_config_t){ .attr = MCURSES_ATTR_NORMAL,
+                                                      .border = TUI_BORDER_SINGLE }) { /* ... */ }
+        TUI(TUI_ID("content"), &(tui_layout_config_t){ .width = TUI_SIZING_GROW(),
+                                                       .height = TUI_SIZING_GROW() }, NULL) { /* ... */ }
     }
 
-    TUI(TUI_ID("ftr"), &(tui_layout_config_t){ .height = TUI_SIZING_FIXED(1) }, NULL) { /* ... */ }
+    TUI(TUI_ID("ftr"), &bar, NULL) { /* ... */ }
 }
 ```
 
@@ -352,12 +357,15 @@ TUI(TUI_ID("root"), &(tui_layout_config_t){ .direction = TUI_DIR_TOP_TO_BOTTOM }
 TUI(TUI_ID("panel"),
     &(tui_layout_config_t){ .width   = TUI_SIZING_PERCENT(50),
                             .height  = TUI_SIZING_GROW(),
+                            .direction = TUI_DIR_TOP_TO_BOTTOM,
                             .padding = 1 },           /* uniform inset */
-    &(tui_style_config_t){ .border = TUI_BORDER_SINGLE }) {
-    TUI(TUI_ID("title"), &(tui_layout_config_t){ .height = TUI_SIZING_FIXED(1) }, NULL) {
+    &(tui_style_config_t){ .attr = MCURSES_ATTR_NORMAL, .border = TUI_BORDER_SINGLE }) {
+    TUI(TUI_ID("title"), &(tui_layout_config_t){ .width = TUI_SIZING_GROW(),
+                                                 .height = TUI_SIZING_FIXED(1) }, NULL) {
         TUI_TEXT(" Panel Title ", MCURSES_ATTR_BOLD);
     }
-    TUI(TUI_ID("inner"), &(tui_layout_config_t){ .height = TUI_SIZING_GROW() }, NULL) {
+    TUI(TUI_ID("inner"), &(tui_layout_config_t){ .width = TUI_SIZING_GROW(),
+                                                 .height = TUI_SIZING_GROW() }, NULL) {
         TUI_TEXT("Panel content goes here.", MCURSES_ATTR_NORMAL);
     }
 }
@@ -781,74 +789,68 @@ with the defaults, built by the Arduino IDE for an Uno:
 
 ### 9.1 TUI inside a PROCESS_THREAD
 
-The TUI library integrates naturally with the protoduino cooperative scheduler. The UI process yields between layout, render, and input phases:
+This example has one UI process. Its terminal state lives in the process.
+The layout and render queue live outside it because AVR process descriptors
+have a 255-byte size limit. Give each additional UI its own storage.
+
+Connect the pipes after creating `ui_proc` and before the scheduler runs
+its first turn. Use a transport that can drain a complete frame or use
+[buffered rendering](#76-optional-screen-diffs) for a slow output pipe.
+Call `process_poll(&ui_proc.base)` when the display needs another update.
 
 ```c
-PROCESS_DEFINE(ui, "ui", 4,
-    mcurses_t    scr;
-    tui_context_t tui;
-    tui_render_queue_t rq;
-);
-PROCESS_INSTANCE(ui, ui_proc);
+#include <protoduino.h>
+#include <sys/process.h>
+#include <lib/tui/tui.h>
 
-/* Pipe buffers at file scope (shared with ISR) */
-static uint8_t tx_buf[128], rx_buf[32];
-static ipc_pipe_t tx_pipe, rx_pipe;
+static tui_context_t tui;
+static tui_render_queue_t rq;
+PROCESS_DEFINE(ui, "ui", 4, mcurses_t scr;);
+PROCESS_INSTANCE(ui, ui_proc);
 
 PROCESS_THREAD(ui, ev, data)
 {
-    ui_t *self = PROCESS_SELF(ui);
+    process_ui_t *self = PROCESS_SELF(ui);
     PROCESS_BEGIN();
 
-    /* Initialise pipes and mcurses */
-    ipc_pipe_init(&tx_pipe, tx_buf, sizeof(tx_buf),
-                  process_ipc_wake, &ui_proc.base);
-    ipc_pipe_init(&rx_pipe, rx_buf, sizeof(rx_buf), NULL, NULL);
-    mcurses_init(&self->scr, &tx_pipe, &rx_pipe, 24, 80);
+    mcurses_init(&self->scr, PROCESS_PIPEOUT(), PROCESS_PIPEIN(), 24, 80);
     initscr_ex(&self->scr);
-
-    /* Initialise TUI */
-    tui_init(&self->tui, 24, 80);
-    tui_render_init(&self->rq);
-
-    PROCESS_SET_PIPEIN(&rx_pipe);
-    PROCESS_SET_PIPEOUT(&tx_pipe);
+    tui_init(&tui, 24, 80);
+    tui_render_init(&rq);
 
     while (1) {
-        PROCESS_WAIT_EVENT_UNTIL(
-            ev == PROCESS_EVENT_POLL || ev == PROCESS_EVENT_INIT);
-
         /* --- Declare layout --- */
-        tui_begin_layout(&self->tui);
-        TUI_CTX(&self->tui) {
+        tui_begin_layout(&tui);
+        TUI_CTX(&tui) {
             TUI(TUI_ID("root"),
-                &(tui_layout_config_t){ .direction = TUI_DIR_TOP_TO_BOTTOM,
-                                        .width  = TUI_SIZING_GROW(),
-                                        .height = TUI_SIZING_GROW() },
+                &(tui_layout_config_t){ .width  = TUI_SIZING_GROW(),
+                                        .height = TUI_SIZING_GROW(),
+                                        .direction = TUI_DIR_TOP_TO_BOTTOM },
                 &(tui_style_config_t){ .attr = MCURSES_ATTR_NORMAL })
             {
                 TUI(TUI_ID("hdr"),
-                    &(tui_layout_config_t){ .height = TUI_SIZING_FIXED(1),
-                                            .width  = TUI_SIZING_GROW() },
+                    &(tui_layout_config_t){ .width  = TUI_SIZING_GROW(),
+                                            .height = TUI_SIZING_FIXED(1) },
                     &(tui_style_config_t){ .attr = MCURSES_ATTR_REVERSE })
                 {
                     TUI_TEXT("  Protoduino", MCURSES_ATTR_REVERSE);
                 }
 
                 TUI(TUI_ID("body"),
-                    &(tui_layout_config_t){ .height = TUI_SIZING_GROW(),
-                                            .width  = TUI_SIZING_GROW() },
+                    &(tui_layout_config_t){ .width  = TUI_SIZING_GROW(),
+                                            .height = TUI_SIZING_GROW() },
                     &(tui_style_config_t){ .attr = MCURSES_ATTR_NORMAL })
                 {
                     TUI_TEXT("Hello from a process thread!", MCURSES_ATTR_NORMAL);
                 }
             }
         }
-        tui_end_layout(&self->tui);
+        tui_end_layout(&tui);
 
         /* --- Layout + render --- */
-        tui_compute_layout(&self->tui);
-        tui_render_frame(&self->tui, &self->rq, &self->scr);
+        tui_compute_layout(&tui);
+        tui_render_frame(&tui, &rq, &self->scr);
+        PROCESS_WAIT_EVENT_UNTIL(ev == PROCESS_EVENT_POLL);
     }
 
     PROCESS_END();
@@ -894,13 +896,15 @@ while (1) {
 
     /* Always re-declare and re-render (damage tracking
        ensures only changes produce output) */
-    declare_layout(self);
-    tui_compute_layout(&self->tui);
-    tui_render_frame(&self->tui, &self->rq, &self->scr);
+    declare_layout(&tui);
+    tui_compute_layout(&tui);
+    tui_render_frame(&tui, &rq, &self->scr);
 }
 ```
 
-> **DESIGN PRINCIPLE** — Re-declaring the layout tree every frame is intentional and cheap. The tree is rebuilt into the same static array. Damage tracking ensures re-render cost is proportional to *what changed*, not to tree size.
+> Each frame reuses the same layout array. Damage tracking limits how
+> much the renderer sends to the terminal. Layout work still depends
+> on the number of elements.
 
 ---
 

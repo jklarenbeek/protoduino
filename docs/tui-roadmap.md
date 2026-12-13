@@ -15,6 +15,8 @@ reduced an unchanged buffered frame to 504 simulated µs on ATmega2560,
 host and simulator checks. [Order 08](optimization-campaign.md#10-board-and-uart-comparison)
 checks the chip and clock, measures concurrent UTF-8 scans separately
 from rendering and compares [eleven recordings](optimization-campaign.md#capture-a-board).
+The [AVR compiler checks](optimization-campaign.md#10a-avr-sketch-compatibility)
+cover the benchmark, UART probe and TUI guide with AVR GCC 7.3 and 15.3.
 Physical UART captures are still needed.
 See [section 7](#7-compatibility) for the application interface.
 

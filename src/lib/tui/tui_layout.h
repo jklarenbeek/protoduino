@@ -22,7 +22,7 @@
  *           &(tui_layout_config_t){ .width  = TUI_SIZING_GROW(),
  *                                   .height = TUI_SIZING_GROW(),
  *                                   .direction = TUI_DIR_LEFT_TO_RIGHT },
- *           &(tui_style_config_t){ .border = TUI_BORDER_SINGLE })
+ *           &(tui_style_config_t){ .attr = MCURSES_ATTR_NORMAL, .border = TUI_BORDER_SINGLE })
  *       {
  *           TUI_TEXT("Hello!", MCURSES_ATTR_BOLD);
  *       }
@@ -506,7 +506,7 @@ CC_EXTERN void tui_compute_layout(tui_context_t *ctx);
  *       TUI(TUI_ID("sidebar"),
  *           &(tui_layout_config_t){ .width = TUI_SIZING_FIXED(20),
  *                                   .height = TUI_SIZING_GROW() },
- *           &(tui_style_config_t){ .border = TUI_BORDER_SINGLE })
+ *           &(tui_style_config_t){ .attr = MCURSES_ATTR_NORMAL, .border = TUI_BORDER_SINGLE })
  *       {
  *           TUI_TEXT("Menu", MCURSES_ATTR_BOLD);
  *       }

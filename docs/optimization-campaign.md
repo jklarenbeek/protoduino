@@ -26,6 +26,7 @@ in a developer's checkout.
 | 08 | 01, 06 | Verified in simulation | Follow the [generated DFA campaign](regex.md#campaign-for-a-generated-dfa). Retain UTF-8 in the pipe. Compare flash, per-stream RAM, work bounds and longest observed scheduler turns with Thompson. Check interrupt polls during dispatch. |
 | 09 | 01, 06 | Verified in simulation | Evaluate [optional screen diffs](#09-optional-screen-diffs) from the [TUI roadmap](tui-roadmap.md). Verify cell widths, partial UTF-8 at wraps, display equivalence and bytes sent. Existing sketches must still build without a screen buffer. |
 | 10 | 01–04 | Simulated, board open | Compare [simulator estimates](#10-board-and-uart-comparison) to board counters on a larger AVR and RP2. Check RP2 concurrent execution, unaligned spans and UART latency under load. |
+| 10a | 10 simulation, TUI 04 | Verified in simulation | Build the [UART and idle probes](#10a-avr-sketch-compatibility) with AVR GCC 7.3 and 15.3, compile the TUI examples and preserve RP2 frame output. |
 | 11 | Protosim 03 | Verified under Wine | Connect the host tools over raw loopback TCP. Test binary frames, invalid endpoints and disconnects. Use `talk.mjs` to start `upper` on both the ATmega328P and RP2040 shell and check `HELLO`. |
 | 12 | 05–06 | Verified in simulation | Resolve PD03 and PD04. Check [startup and reuse](#12-process-startup-and-mailbox-reuse) with full rings, pending broadcasts, early polls, remote mail and AVR module unloading. Keep ISR work bounded. |
 | 13 | 06 | Verified in simulation | Resolve PD15. Send a [burst larger than the serial TX ring](#13-serial-tx-without-a-tick) to a slow UART with no tick. Require exact output, continued event progress and sleep after draining. |
@@ -146,6 +147,38 @@ The same files passed the recorder through a pseudo-terminal.
 | RP2350 150 MHz p1 | 27512 / 27512 / 27520 | 5252 |
 | RP2040 125 MHz p0 | – / 28384 / – | 5600 |
 | RP2350 150 MHz p0 | – / 27232 / – | 5244 |
+
+### 10a AVR sketch compatibility
+
+The [first cross-platform build](https://github.com/jklarenbeek/protosim/actions/runs/49146484104)
+stopped at the UART sketch on Ubuntu 24.04. AVR GCC 7.3 rejected the
+border initializer because it skipped the first member of the style.
+The [idle benchmark](../tools/tests/tui_bench.ino) failed the same way.
+Both sketches now zero-initialize a style and set its border separately.
+Spelling out both fields in the compound literal cost eight additional
+flash bytes on each RP2 at 115200 baud with Arm GNU 14.2.
+
+On ATmega2560, AVR GCC 7.3 built the UART sketch at all three rates
+in 15,346 bytes of flash and 4,090 bytes of static RAM. The maximum
+event delays were 1,696, 1,712 and 2,280 simulated µs in ascending
+baud order. AVR GCC 15.3 retained the sizes in the table above.
+The three render steps sent 770, zero and seven bytes with both
+compilers. Compare recordings with the matching build since timings
+can change with the compiler.
+
+With the same toolchains as v0.0.14, the eleven UART and twelve bus
+model simulations matched the earlier output byte for byte. RP2040
+and RP2350 retained the flash and RAM costs above. The buffered idle
+frame on ATmega2560 sent zero bytes in 552 simulated µs with AVR GCC
+7.3 and 504 µs with 15.3. The longest idle calls took 92 and 80 µs
+respectively. Both builds passed all 19 robustness checks.
+
+Run `bash tools/test_tui.sh avr` and `bash tools/test_board_uart.sh avr`
+with each toolchain first on PATH. The
+[guide check](../tools/tests/test_tui_examples.py) also compiles eight
+layout examples. The process example keeps the large layout and render
+queue outside the AVR process descriptor. Physical verification stays
+in **10** and TUI **08**.
 
 ### Capture a board
 
