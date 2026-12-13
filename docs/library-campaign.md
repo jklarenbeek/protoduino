@@ -14,8 +14,8 @@ passed **11** and **11a** in simulation. [Fixed-point PI control](#07-evidence-1
 passed **07** on seven simulated targets. The [shell campaign](shell-campaign.md) passed SH01–SH10. [Orders 06 and 08](#06-and-08-shared-device-checks) passed with simulated
 devices. [Orders 09 and 10](#09-and-10-streamed-input) passed on four simulated targets.
 [Order 11b](#11b-topic-delivery) passed in simulation. The remaining library gates concern physical buses.
-Keep I²C and SPI board verification in
-**03a** and **03c** respectively.
+The [GPIO I²C and native SPI drivers](#03a-and-03c-controller-checks) are available.
+Keep board verification in **03a** and **03c** respectively.
 The [generated UTF-8 matcher](optimization-campaign.md#generated-dfa-and-interrupt-polls)
 passed optimization order **08** in simulation.
 
@@ -32,9 +32,9 @@ repeatable test with each feature.
 | 01 | Optimization 05–06 | Verified in simulation | [Share the AVR ADC](adc.md) across `sense` and `vcc`. Keep the ATtiny path. Show event progress, cancellation and correct samples with two clients. |
 | 02 | None | Verified in simulation | [Debounce buttons](buttons.md) using timestamped levels. Make hold, repeat and quadrature decoding optional. Replay bounce, wraparound, simultaneous inputs and missed transitions. Check the standalone cost on ATtiny. |
 | 03 | Optimization 05–06 | Verified with a fake controller | [Share a nonblocking I²C bus](i2c.md). Test timeouts, missing devices, repeated starts, contention and cancellation. |
-| 03a | 03 | Hardware open | Implement a physical controller driver. Check START, repeated START, final NACK, STOP and recovery on a board. Repeat the contention, cancellation and timeout tests with real peripherals. |
+| 03a | 03 | Driver tested in simulation, board open | Use the GPIO controller. Check START, repeated START, final NACK, STOP and recovery on a board. Repeat the contention, cancellation and timeout tests with real peripherals. |
 | 03b | Optimization 05–06 | Verified in simulation | [Share an SPI bus](spi.md) independently of I²C. Check full-duplex bytes, chip-select lifetime, settings changes between clients and cancellation during a delayed transfer. |
-| 03c | 03b | Hardware open | Repeat SPI loopback on a board. Capture SCK, MOSI, MISO and both selects. Check modes, rate limits, cancellation mid-byte and the next client's first byte with real peripherals. Measure hardware controller drivers separately. |
+| 03c | 03b | Drivers tested in simulation, board open | Repeat SPI loopback on a board. Capture SCK, MOSI, MISO and both selects. Check modes, rate limits, cancellation mid-byte and the next client's first byte with real peripherals. Measure hardware controller drivers separately. |
 | 04 | Optimization 01, 03–06 | Verified in simulation | Extract [bounded record parsing](records.md) from the UTF-8 regex pipe. Test CRLF, four-byte characters split across a ring, oversized input and recovery. Keep binary framing and CRC optional. |
 | 05 | Protosim 05 | Verified in simulation | Extend `sys/settings.h` with optional [recoverable writes](settings.md). Interrupt each write step. On reboot accept only the complete old or new record. Preserve the existing EEPROM format by default. |
 | 06 | 03 | Verified in simulation | Read an environmental sensor without holding the bus during conversion. Check calibration, another client's progress during a delayed conversion and recovery after a missing response. |
@@ -247,8 +247,7 @@ produced identical UART output on Linux and Windows Protosim under an
 isolated Wine 11.23 prefix on all four targets. The example returned
 `32 34 c2 b0 43 0a` in hex. The 35 scheduler lifecycle, 31 button and
 15 ADC checks passed again. These measurements cover a software device.
-Physical drivers, electrical timing and board recovery remain open in
-**03a**.
+See **03a** for the GPIO driver and outstanding electrical checks.
 
 ## 03b evidence, 13 December 2026
 
@@ -297,7 +296,7 @@ separate selects and sent the same bytes in modes 0 and 3. The
 [trace decoder](../tools/tests/spi_pins.awk) counted 64 clock edges per
 select and recovered the eight MOSI bytes. Holding MISO high returned
 eight `ff` bytes. These measurements cover simulated pins. Physical timing,
-peripheral recovery and native controller drivers remain in **03c**.
+peripheral recovery and the native controller tests are tracked in **03c**.
 
 | Target | Loopback flash / RAM B | GPIO flash / RAM B |
 |---|---:|---:|
@@ -624,3 +623,40 @@ bytes / static RAM bytes / longest observed turn in µs.
 | ATmega2560 | 2548 / 209 / 8 | 5636 / 334 / 160 | 5638 / 334 / 232 |
 | RP2040 | 9172 / 1804 / 1 | 12712 / 2004 / 15 | 12760 / 2004 / 21 |
 | RP2350 | 8592 / 1440 / 1 | 12088 / 1640 / 10 | 12136 / 1640 / 13 |
+
+## 03a and 03c controller checks
+
+Run `PROTOSIM=../protosim/bin/protosim bash tools/test_bus_pins.sh host avr rp2`
+with Protosim v1.0.8 or newer. The C99 and C++11 model combines the
+controller and device levels on each line. It checked the combined
+write/read, address bytes, read ACK and final NACK, STOP, clock stretching,
+arbitration, timeout, cancellation and reuse. Recovery builds handled a
+device releasing SDA after three clocks and stopped at nine on a stuck bus.
+
+[14-bus-pins](../examples/2-library/14-bus-pins/14-bus-pins.ino) uses
+`BUS_PINS=0` by default, `1` for [GPIO I²C](i2c.md#gpio-controller) and
+`2` for [native SPI](spi.md#native-controllers). Sizes are flash / static
+RAM in bytes for the board builds. Times are the longest simulated loop
+step in µs for disabled / I²C / SPI with `BUS_FIXTURE=1`, excluding UART
+reporting. The 4 µs AVR and 1 µs RP2 clocks can round short steps to zero.
+
+| Target | Disabled | I²C | SPI | Maximum step µs |
+|---|---|---|---|---|
+| ATmega328P | 1072 / 41 | 3690 / 136 | 2834 / 118 | 4 / 44 / 72 |
+| ATmega2560 | 1220 / 41 | 3888 / 136 | 2986 / 118 | 4 / 44 / 72 |
+| RP2040 | 7900 / 1524 | 10480 / 1624 | 9720 / 1612 | 1 / 2 / 4 |
+| RP2350 | 7096 / 1160 | 9704 / 1260 | 8836 / 1248 | 0 / 2 / 3 |
+
+With avr-gcc 15.3, Arm GNU 14.2 and Pico SDK 2.2.0 all twelve fixture
+transcripts matched on Linux and Windows under isolated Wine. GPIO
+fixtures expected an address NACK. SPI rejected a 1 Hz maximum, cancelled
+a pending byte and then completed eight requests across both selects,
+four modes and both bit orders. AVR checked all seven clock choices.
+RP2 checked the rate ceiling and received `96 53` in hex through PL022
+loopback. Protosim v1.0.7 returned `ff ff` for both RP2 chips.
+
+**Next gate.** Leave `BUS_FIXTURE` off. Capture a real I²C repeated START,
+final NACK, STOP and bus recovery. Measure SCK, both selects and both
+data pins through a cancelled exchange on AVR and RP2. Check the first
+byte after cancellation and repeat with two competing clients. Simulated
+register checks cannot establish electrical timing or peripheral behavior.

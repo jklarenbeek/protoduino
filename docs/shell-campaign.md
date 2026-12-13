@@ -2,8 +2,9 @@
 
 ## Router
 
-SH01–SH10 passed on host and in simulation. Continue with **06** of the
-[library campaign](library-campaign.md) and the [TUI roadmap](tui-roadmap.md). Keep the numeric shell, loader and read-only
+SH01–SH10 passed on host and in simulation. See the
+[library campaign](library-campaign.md) and [TUI roadmap](tui-roadmap.md)
+for the remaining board checks. Keep the numeric shell, loader and read-only
 monitor usable without the optional features. Exercise each change through the
 scheduler, host tests and simulated UARTs. Physical devices have a separate gate.
 

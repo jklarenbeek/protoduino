@@ -35,6 +35,7 @@ The pieces under the scheduler, each on its own.
 | `11-lib-ringb8-basic` | The ring buffer the serial drivers are built on. |
 | `12-sys-uart-echo` | The UART driver and the ring buffer: an echo. |
 | `13-pt-basic-echo` | A protothread that echoes keys, decoded by the ANSI parser. |
+| [`14-bus-pins`](2-library/14-bus-pins) | Leave bus pins idle by default. Choose `BUS_PINS=1` for [GPIO I²C](../docs/i2c.md#gpio-controller) or `BUS_PINS=2` for [hardware SPI loopback](../docs/spi.md#native-controllers). |
 
 ## 3 Processes
 

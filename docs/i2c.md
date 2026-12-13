@@ -4,8 +4,8 @@ The [37-i2c sketch](../examples/4-modules/37-i2c/37-i2c.ino) writes
 `24°C` and a newline to a simulated register device. A second request
 selects register zero, issues a repeated START and reads those six bytes
 into the reply buffer. UART0 prints the reply at 9600 baud. The controller
-in the sketch runs entirely in memory. Driving SDA and SCL on a board
-still requires a hardware driver.
+in the sketch runs entirely in memory. Use the optional [GPIO controller](#gpio-controller)
+for an external device.
 
 ## Use the standalone C or C++ interface
 
@@ -92,6 +92,33 @@ controller serves another client. Keep the reply in caller-owned storage.
 Release any borrowed IPC span before yielding. The
 [process test](../tools/tests/i2c_process.c) sends a four-byte UTF-8
 character through a pipe with one usable slot.
+
+## GPIO controller
+
+Include [i2c_soft.h](../src/lib/bus/i2c_soft.h) for single-controller
+open-drain I²C. Set `bus.driver = i2c_soft_driver` and point `bus.context`
+at a zeroed `i2c_soft_t`. Give it distinct `scl` and `sda` identifiers and
+external pull-ups to a compatible supply. Set the output latches low
+before changing pin direction. Implement `low(pin, true)` by driving low
+and `low(pin, false)` by switching to high impedance. The `read` callback
+samples the actual pin level.
+
+Supply a wrapping microsecond counter in `time_us` and set `half_us` to
+at least 5. Call `i2c_step` often. Each step advances at most one clock
+edge. Slow polling stretches the transaction, so size the timeout for
+your actual loop rate. The driver waits for released SCL across calls,
+reports a lost high data bit as `ERR_BUS_ARBITRATION` and releases both
+lines on cancellation. Define `I2C_SOFT_CONF_CLEAR=1` consistently across
+the build to attempt up to nine recovery clocks on stuck SDA before a
+START. This defaults off. See the [NXP bus clear procedure](https://community.nxp.com/pwmxy87654/attachments/pwmxy87654/Power-Management/1156/1/UM10204.pdf#page=20).
+
+Build [14-bus-pins](../examples/2-library/14-bus-pins/14-bus-pins.ino)
+with `-DBUS_PINS=1` for an SHT3x at address `0x44`. SCL/SDA use PB0/PB1
+on ATmega328P and ATmega2560, or GP2/GP3 on RP2040 and RP2350. UART0 at
+9600 reports hundredths of °C and percent RH. The default build leaves
+the bus pins alone. Reserve `BUS_FIXTURE=1` for simulation, where the
+test samples direction bits and expects an address NACK. Electrical
+timing and sensor measurements require a board.
 
 ## Supply a driver
 

@@ -13,6 +13,8 @@ at 9600 baud, or `?` if a request fails.
 |---|---|
 | [lib/bus/spi.h](../src/lib/bus/spi.h) | Standalone C99 or C++11 queue, device settings, deadlines and cancellation. |
 | [lib/bus/spi_soft.h](../src/lib/bus/spi_soft.h) | Optional active-low GPIO driver. Use this or supply a controller callback. |
+| [lib/bus/spi_avr.h](../src/lib/bus/spi_avr.h) | Classic AVR master using SPCR, SPSR and SPDR. |
+| [lib/bus/spi_rp2.h](../src/lib/bus/spi_rp2.h) | Pico SDK PL022 master on SPI0 or SPI1. |
 | [mod/spi.h](../src/mod/spi.h) | Optional process to advance a bus on scheduler ticks. |
 
 These headers need no I²C code, heap, Arduino SPI library or global bus.
@@ -112,8 +114,45 @@ Each poll advances at most one edge. Delayed polls stretch the clock.
 Actual timing depends on clock resolution and service frequency. Each
 byte needs a start step and 16 edges. At one eligible edge per 1 ms tick
 a four-byte request takes 70 ticks including select and release. Use
-peripherals that tolerate pauses between edges. Native SPI peripheral
-drivers and physical timing checks remain open.
+peripherals that tolerate pauses between edges.
+
+## Native controllers
+
+Use one zero-initialized controller per bus. Give it exclusive ownership
+of the registers and a `select(cs, active)` callback. Set all selects
+inactive before submitting requests. Both drivers poll for completion on
+a later step. The queue retains the request deadline while waiting.
+Modes 0–3 and both bit orders are per device. A frequency below the
+slowest available clock returns `ERR_ARG_INVALID` without asserting CS.
+
+* On classic AVR set `bus.driver = spi_avr_driver` and point `bus.context`
+  at a `spi_avr_t`. Set SS, MOSI and SCK as outputs and MISO as an input.
+  Supply the actual `F_CPU`. The [AVR clock divider](https://onlinedocs.microchip.com/oxy/GUID-80B1922D-872B-40C8-A8A5-0CBE009FD908-en-US-3/GUID-C6974F86-9EF8-4215-A97F-0A3924201AB3.html)
+  ranges from 2 to 128. Cancellation disables the controller and releases CS.
+* On RP2 set `bus.driver = spi_rp2_driver` and point `bus.context` at a
+  `spi_rp2_t`. Set `hw` to `spi0_hw` or `spi1_hw` and `peripheral_hz` to
+  `clock_get_hz(clk_peri)`. Route the three signals to that SPI function.
+  An even prescaler of 2–254 and a second divider of 1–256 keep SCK at
+  or below the requested maximum. The driver reverses bytes for LSB
+  first. Peripheral reset clears stale FIFO data between clients. Leave
+  `internal_loopback` false for an external device. See the
+  [RP2040 SPI registers](https://datasheets.raspberrypi.com/rp2040/rp2040-datasheet.pdf).
+
+Build [14-bus-pins](../examples/2-library/14-bus-pins/14-bus-pins.ino)
+with `-DBUS_PINS=2` and connect MOSI to MISO on an otherwise unused bus.
+The default build leaves these pins idle.
+
+| Target | SCK | MOSI | MISO | Active-low selects |
+|---|---|---|---|---|
+| ATmega328P | PB5 | PB3 | PB4 | PB2, PB1 |
+| ATmega2560 | PB1 | PB2 | PB3 | PB0, PB4 |
+| RP2040 and RP2350 | GP2 | GP3 | GP4 | GP1, GP5 |
+
+UART0 at 9600 should report `case status 10 0` and `PASS`. Reserve
+`BUS_FIXTURE=1` for simulation. It checks AVR register programming
+without assuming a wire and enables internal RP2 loopback in Protosim
+v1.0.8 or later. A board capture is still needed for physical timing,
+cancellation during an active byte and the first reply after recovery.
 
 ## Supply a controller
 

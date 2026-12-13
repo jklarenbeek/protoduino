@@ -51,12 +51,13 @@ MCP diagnostics. [Library order 05](library-campaign.md#05-evidence-13-december-
 recovered complete settings after 24 simulated brown-outs per host.
 Protosim **10** verified three Linux packages and compared CLI and MCP
 results on Linux and under Wine. [Library order 07](library-campaign.md#07-evidence-13-december-2026)
-verified fixed-point PI control on seven simulated targets. Take
-[library order 06](library-campaign.md#router) next for an environmental
-sensor on the shared I²C bus. I²C and SPI board checks remain in **03a** and **03c**.
-The [TUI campaign](tui-roadmap.md#5-implementation-tasks)
-continues with terminal widths in order 05 and the independent cell
-editing API in order 06.
+verified fixed-point PI control on seven simulated targets.
+The [shell campaign](shell-campaign.md) passed SH01–SH10. Library
+**06**, **08–10** and **11b** passed with simulated devices and input.
+[TUI orders 05–07](tui-roadmap.md#05-to-07-terminal-canvas-and-pointer-checks)
+passed the host, terminal and simulator checks. The remaining gates need
+physical measurements for **10**, library **03a** and **03c**, and TUI **08**.
+Protosim **09** needs a native Windows host.
 
 The [library campaign](library-campaign.md) tracks new modules alongside
 these orders. Its [ADC measurements](library-campaign.md#01-evidence-12-december-2026)
