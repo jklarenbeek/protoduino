@@ -50,8 +50,10 @@ validated LF and CRLF records in place. Protosim **07** verified CLI and
 MCP diagnostics. [Library order 05](library-campaign.md#05-evidence-13-december-2026)
 recovered complete settings after 24 simulated brown-outs per host.
 Protosim **10** verified three Linux packages and compared CLI and MCP
-results on Linux and under Wine. Take [library order 07](library-campaign.md#router)
-next for fixed-point control. I²C and SPI board checks remain in **03a** and **03c**.
+results on Linux and under Wine. [Library order 07](library-campaign.md#07-evidence-13-december-2026)
+verified fixed-point PI control on seven simulated targets. Take
+[library order 06](library-campaign.md#router) next for an environmental
+sensor on the shared I²C bus. I²C and SPI board checks remain in **03a** and **03c**.
 The [TUI campaign](tui-roadmap.md#5-implementation-tasks)
 continues with terminal widths in order 05 and the independent cell
 editing API in order 06.

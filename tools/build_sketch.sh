@@ -17,7 +17,7 @@ if [[ "${AVR_CALL_PROLOGUES:-$shared}" == 1 ]]; then CF+=" -mcall-prologues"; fi
 # This can change instruction timings, so leave it under sketch control.
 if [[ "${AVR_RELAX:-0}" == 1 ]]; then CF+=" -mrelax"; fi
 OBJ=""
-for f in sys/process.c sys/ipc.c sys/mem.c lib/ringb8.c sys/serial/serial0.c sys/process/serial0.c cpu/avr/uart0.c \
+for f in sys/process.c sys/ipc.c sys/ipc_messages.c sys/mem.c lib/ringb8.c sys/serial/serial0.c sys/process/serial0.c cpu/avr/uart0.c \
          cpu/avr/flash.c cpu/avr/bootrom.S sys/elf.c sys/elf/load.c autostart.c \
          lib/text/mcurses.c lib/text/utf8.c lib/text/rune16.c lib/text/rune32.c lib/text/ansi.c \
          lib/text/regex/program.c lib/text/regex/compile.c lib/text/regex/execute.c lib/text/regex/backtrack.c \

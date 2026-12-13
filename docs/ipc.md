@@ -1,41 +1,28 @@
 # Protoduino Unified IPC Layer
 
-### Messages • Pipes • Fixed-Size Pools • Zero-Copy • ISR-Safe • Deterministic
+Use a pipe for a byte stream and a message when each item has a type
+and arguments. The [subscription guide](messages.md) shows how to
+connect one producer to multiple consumers in the shell.
 
----
+| Need | API | Delivery |
+|---|---|---|
+| UART, text or binary stream | [Pipes](#2-streaming-pipes) | One reader consumes bytes from a ring. `join` selects a pipe destination. |
+| A single directed event | [`process_post`](scheduler.md#7-events--polling) | The event holds a caller-owned pointer. Check the return value. |
+| Several readers with independent backlogs | [Shared channels](messages.md#shared-channels) | One immutable reference per slot. Each reader chooses `all`, `latest` or `drop`. |
+| Small, permanent notifications | [Direct routes](messages.md#direct-routes) | One directed event per recipient. Check how many posts succeeded. |
 
-## Introduction
+[sys/ipc.h](../src/sys/ipc.h) provides descriptors, fixed-size pools and
+pipes. [sys/ipc_ring.h](../src/sys/ipc_ring.h) adds a standalone message
+ring. The optional [process adapter](../src/sys/ipc_messages.h) handles
+subscription lookup, wakeups and cleanup. Both channel and direct-route
+support are disabled by default.
 
-The Protoduino **IPC Layer** provides two complementary, lightweight inter-process communication mechanisms designed for small microcontrollers:
+## 1. Message IPC
 
-1. **Structured Messages**
-   A typed, small fixed-argument packet (`ipc_msg_t`) suitable for commands, requests, responses, and notifications.
+An `ipc_msg_t` describes a message. The sender chooses how to deliver it
+and owns the descriptor and the data it points to.
 
-2. **Streaming Pipes**
-   A byte ring buffer (`ipc_pipe_t`) for UART, sensors, audio and logging. Use `ipc_pipe_peek()` and `ipc_pipe_discard()` to read UTF-8 in place.
-
-Both designs are:
-
-* **bounded** by the chosen pool and ring sizes
-* **zero-malloc** (fixed pool or static buffers)
-* **ISR-safe**
-* protected by `CC_ATOMIC_SHARED()` during transfers and pool updates
-* **scheduler-independent**
-* tailored for **8-bit AVR / low-RAM** systems
-* fully integrated with the **Event Taxonomy (`events.h`)** and **Error Taxonomy (`errors.h`)**
-
-The IPC layer does **not** depend on the Protoduino scheduler.
-Integration is performed through a **user-supplied wake callback**.
-
----
-
-# 1. Message IPC
-
-Messages are small, fixed-size packets that behave similarly to microkernel RPC (Remote Procedure Calls). They allow processes to exchange multi-argument structured information.
-
----
-
-## 1.1 Message Structure: `ipc_msg_t`
+### 1.1 Message structure
 
 ```c
 typedef struct ipc_msg {
@@ -45,25 +32,14 @@ typedef struct ipc_msg {
 } ipc_msg_t;
 ```
 
-Properties:
+Set `IPC_MSG_MAX_ARGS` consistently across the build. Its default is four.
+The first `argc` entries are valid. Keep those objects alive and unchanged
+as long as any reader may still use the descriptor.
 
-* **Small fixed footprint** (default: 4 arguments)
-* **Pointers only** (zero deep-copy)
-* Suitable for:
-  * Command requests
-  * System calls
-  * Notifications
-  * Error reports
-  * Driver/API calls
-  * Filesystem operations
-* Argument buffer ownership is explicit and user-controlled
-  (e.g., pool-allocated, static, ROM, stack—your choice)
+### 1.2 Message pools
 
----
-
-## 1.2 Message Pools (`ipc_pool_t`)
-
-Messages are allocated from a **fixed-size pool** with zero fragmentation:
+For a known number of outstanding messages, a fixed-size pool can supply
+descriptors without using the heap. Static descriptors work too.
 
 ```c
 struct ipc_pool {
@@ -75,59 +51,67 @@ struct ipc_pool {
 };
 ```
 
-This pool is used not only for messages (`ipc_msg_t`) but also for any small buffers or descriptors.
+A pool can hold messages, buffers or other fixed-size descriptors.
 
-### Initialization
-
-```c
-ipc_pool_init(&pool, pool_buffer, sizeof(ipc_msg_t), 8);
-```
-
-Where:
-
-* `pool_buffer` is a statically allocated block:
-  `sizeof(ipc_msg_t) * N`
-* `N` determines maximum simultaneous message allocations.
-
-### Allocation
+Use a typed array to keep each block aligned for the free-list pointer,
+including on RP2. Each block needs room for at least one pointer.
 
 ```c
-ipc_msg_t *m = ipc_msg_alloc_from_pool(&pool);
-if (!m) {
-    // allocation failed (pool empty)
+#include <sys/ipc.h>
+
+static struct ipc_pool pool;
+static ipc_msg_t pool_buffer[8];
+
+int setup_pool(void)
+{
+    return ipc_pool_init(&pool, pool_buffer, sizeof(pool_buffer[0]), 8);
 }
 ```
 
-### Freeing
+Check for `ERR_SUCCESS` before using the pool.
+
+Allocate a descriptor in the producer and handle an empty pool.
+
+```c
+ipc_msg_t *m = ipc_msg_alloc_from_pool(&pool);
+if (!m) return;  // skip this sample
+```
+
+Return the block once every user has finished with it. For shared
+channels, check [`ipc_in_use`](messages.md#ownership-and-cost) on each
+channel carrying the descriptor. Direct routes use permanent storage.
 
 ```c
 ipc_msg_free_to_pool(&pool, m);
 ```
 
-All operations are wrapped in `CC_ATOMIC_RESTORE()`.
+Allocation and release protect the free list with `CC_ATOMIC_SHARED()`.
 
-This makes the pool:
+Both operations take constant time after the pool has been initialized.
 
-* **ISR-safe**
-* **deterministically O(1)**
-* **predictable under pressure**
+### 1.3 Initializing messages
 
----
-
-## 1.3 Initializing Messages
+Initialize a descriptor before publishing it. These helpers copy pointers.
 
 ```c
 ipc_msg_init(m, type, argc, argv);
 ```
 
-Or incrementally:
+You can also set arguments individually after initialization.
 
 ```c
 ipc_msg_set_arg(m, 0, pointer);
 ipc_msg_set_arg(m, 1, pointer);
 ```
 
-Post a pointer with `process_post(target, PROCESS_EVENT_MSG, m)`.
+For a fixed notification, use static storage.
+
+```c
+static char text[] = "21°C";
+static ipc_msg_t sample = {1, 1, {text}};
+```
+
+Post a pointer with `process_post(target, PROCESS_EVENT_MSG, &sample)`.
 The scheduler does not free the message or its arguments. Keep them
 valid until consumed. If the destination can be destroyed, arrange
 for cancellation before releasing or reusing its storage. The scheduler
@@ -135,11 +119,10 @@ can discard undelivered events when the destination exits.
 
 ---
 
-# 2. Streaming Pipes
+## 2. Streaming Pipes
 
-Pipes provide **high-speed, low-latency byte streaming** without allocating a message per byte (which would be too slow and RAM-heavy).
-
-A pipe is a classic **ring buffer**:
+A pipe holds bytes in caller-supplied storage. It can wake a reader when
+an empty ring receives data.
 
 ```c
 typedef struct ipc_pipe {
@@ -152,31 +135,16 @@ typedef struct ipc_pipe {
 } ipc_pipe_t;
 ```
 
-Pipes are ideal for:
+### 2.1 Wake callbacks
 
-* UART RX/TX
-* Sensor data
-* File streaming
-* Logging
-* Real-time packet I/O
-
----
-
-## 2.1 Wake Callbacks
-
-The pipe is scheduler-agnostic. Instead of calling Protoduino API directly, it uses a callback:
+The writer calls the wake callback in its own context. If an ISR can
+write to the pipe, choose an ISR-safe callback.
 
 ```c
 typedef void (*ipc_wake_cb_t)(void *ctx);
 ```
 
-Examples:
-
-* `process_poll(reader_proc)`
-* `process_post(reader_proc, PROCESS_EVENT_POLL, NULL)`
-* A custom ISR-safe event trigger
-
-### Setup Example
+With scheduler pipelines enabled, pass the built-in callback.
 
 ```c
 ipc_pipe_init(
@@ -199,7 +167,7 @@ or timeout to avoid keeping the CPU awake.
 
 ---
 
-# 2.2 Writing to a Pipe
+### 2.2 Writing to a pipe
 
 ```c
 size_t written = ipc_pipe_write(&pipe, data, len);
@@ -236,7 +204,7 @@ writes short because both copies share one critical section.
 
 ---
 
-# 2.3 Reading from a Pipe
+### 2.3 Reading from a pipe
 
 ```c
 uint8_t buf[32];
@@ -279,7 +247,7 @@ the usable capacity of the ring. An atomic write must fit in that capacity,
 which is the backing size minus one. The [process storage test](../tools/tests/process_storage.c)
 exercises a four-byte ring with a payload spanning multiple turns.
 
-# 2.4 Atomicity and ISR-safety
+### 2.4 Atomicity and ISR safety
 
 Reads, writes, peek and discard use `CC_ATOMIC_SHARED()` for ring access.
 On AVR it saves and restores interrupt state. On RP2 it also serializes
@@ -287,260 +255,116 @@ the cores with a spin lock. A wake callback runs outside the critical section.
 
 ---
 
-# 3. Integration Model
+## 3. Scheduler integration
 
-The IPC layer is intentionally **scheduler-agnostic**.
+Use `process_connect(writer, reader)` to select a pipe destination.
+To add message subscribers, include `<sys/ipc_messages.h>` and enable
+the corresponding [build flags](messages.md). Create the processes
+before connecting them. Use the subscription API from setup or process
+code. An interrupt can wake its producer with `process_poll()`.
 
-This means:
+| Operation | Shared channel | Direct route |
+|---|---|---|
+| Connect | Declare `IPC_CHANNEL(name, depth)`, bind the producer, then subscribe each reader. | Subscribe each pair with `IPC_DIRECT`. |
+| Send | `ipc_publish(&name, &sample)` | `ipc_send(producer, &sample)` |
+| Receive | On `PROCESS_EVENT_POLL`, try `ipc_receive(&delivery)`. | On `PROCESS_EVENT_MSG`, read `data` as a `const ipc_msg_t *`. |
+| Lifetime | The consumer calls `ipc_release(&delivery)`. The owner can reclaim the descriptor after its last reference is gone. | Keep the descriptor and arguments immutable for the sketch lifetime. |
 
-* Pipes do not know about processes
-* Message pools do not know about event queues
-* `process.c` remains lean, small, and focused
+The [scheduler reference](scheduler.md#77-message-subscriptions) covers
+coalesced polls, cleanup and concurrent pipe work. The shell uses
+`>` for a pipe and `=>` for a message link. See the [walkthrough](messages.md#try-it-in-the-shell).
 
-Use `process_connect()` to connect the pipes published by two processes.
+## 4. Return values and recovery
 
----
+| Call | Result | Response |
+|---|---|---|
+| `ipc_msg_init` or `ipc_msg_set_arg` | `ERR_ARG_NULL` or `ERR_ARG_RANGE` | Check the descriptor and argument count or index. |
+| `ipc_msg_alloc_from_pool` | `NULL` | Skip the sample or wait for a free block. |
+| `ipc_pipe_init` | `ERR_ARG_INVALID` | Supply a pipe, a buffer and at least two bytes of capacity. |
+| `ipc_pipe_write` | Byte count, possibly zero | Keep the unsent suffix if it must be retried. |
+| `ipc_publish` | `IPC_PUBLISHED` | The ring now holds the reference. |
+| `ipc_publish` | `IPC_WOULD_BLOCK` | Keep the pending input. Retry on the next producer poll. No reader received this attempt. |
+| `ipc_publish` | `IPC_NO_READERS` or `IPC_INVALID` | Nothing was queued. Check subscriptions, producer lifetime and message arguments. |
+| `ipc_send` | `accepted` and `rejected` counts | A partial send has already queued some events. Retrying the whole send can create duplicates. |
 
-# 3.1 Example Integration with Protoduino Processes
+Compare the publication result with `IPC_PUBLISHED` explicitly. Several
+other results are also nonzero. A queued event can be discarded if the
+destination exits or pauses before dispatch.
 
-Provide a callback:
+## 5. Storage and bounded work
+
+* A descriptor contains two bytes, any alignment padding and
+  `IPC_MSG_MAX_ARGS` pointers. With four arguments, `sizeof(ipc_msg_t)`
+  is 10 bytes on AVR and 20 on RP2. Initialization visits all argument
+  slots. Payload bytes live separately.
+* A pipe uses `sizeof(ipc_pipe_t)` plus its backing buffer. A buffer of
+  N bytes holds N − 1 bytes. Copying a span takes time proportional to
+  the bytes transferred.
+* A shared channel uses `sizeof(ipc_channel_t)` plus one
+  `sizeof(ipc_slot_t)` per slot. All slots are usable. Allow a pointer
+  per registry entry and an `ipc_delivery_t` per consumer. Publication
+  visits the reader table and scans the ring when any reader uses
+  `latest`. Receiving and releasing may scan channels and slots.
+* Direct routes reserve two pointers per configured pair. Sending scans
+  the route table and attempts one post per matching pair. A burst needs
+  enough free event slots or mailbox entries.
+
+The [campaign measurements](library-campaign.md#11-and-11a-evidence-13-december-2026)
+compare flash, static RAM and scheduler times for the same workload.
+
+## 6. Ownership across turns
+
+A pipe reader should finish with a borrowed span before yielding.
+A shared message reader may retain a loan across turns, but it can hold up
+the producer when the ring wraps. Avoid passing a borrowed pipe span
+as a message argument. Use storage whose lifetime covers every reader.
+
+For a fixed UTF-8 notification, use a static descriptor. For changing
+samples, keep separate storage for every outstanding value. Reusing the
+same argument buffer behind two descriptors can overwrite data that a
+slow reader still needs.
+
+## 7. Examples
+
+* [45-messages](../examples/5-systems/45-messages/45-messages.ino) uses
+  a two-slot channel, two subscribers and ordinary serial output pipes.
+* [54-notify](../examples/6-attiny/54-notify/54-notify.ino) uses two direct
+  routes and the existing ATtiny event queue.
+* [61-cross-core](../examples/8-multicore/61-cross-core/61-cross-core.ino)
+  passes messages from a pool between RP2 cores.
+
+### Bounded pipe reader
+
+The example handles up to 16 bytes per poll. If more bytes remain it
+requests another turn, since an already nonempty pipe receives no new
+empty-to-nonempty notification. Supply `handle_byte` in the application.
 
 ```c
-void ipc_process_wake_cb(void *ctx)
+#include <sys/process.h>
+
+void handle_byte(uint8_t byte);
+PROCESS_DEFINE(uart_reader, "uart_reader", 3, ipc_pipe_t rx; uint8_t bytes[64];);
+
+PROCESS_THREAD(uart_reader, ev, data)
 {
-    struct process *p = (struct process *)ctx;
-    process_poll(p);       // or process_post(p, PROCESS_EVENT_POLL, NULL);
-}
-```
-
-Initialize pipe:
-
-```c
-ipc_pipe_init(&uart_rx_pipe, uart_rx_buf, 64, ipc_process_wake_cb, uart_process);
-```
-
-The UART process now wakes when data enters an empty pipe.
-
----
-
-# 4. Error Handling
-
-All IPC operations use the [Error Taxonomy](ontology.md) of the protoduino unified event error ontology.
-
-Examples:
-
-| Condition      | IPC function returns                                    |
-| -------------- | ------------------------------------------------------- |
-| Bad pointers   | `ERR_SYS_INVAL`                                         |
-| Pool exhausted | NULL (caller may map to `ERR_RES_EXHAUSTED`)            |
-| Pipe full      | returns 0 bytes (caller may signal `ERR_PIPE_OVERFLOW`) |
-| Bad args       | `ERR_SYS_INVAL`                                         |
-
-This ensures consistent error handling across:
-
-* kernel
-* IPC
-* protothreads
-* drivers
-* modules
-
----
-
-# 5. Determinism & Performance Characteristics
-
-| Operation          | Complexity | Notes                  |
-| ------------------ | ---------- | ---------------------- |
-| Alloc/free message | O(1)       | Fixed pool free-list   |
-| Write pipe         | O(n)       | Bounded by buffer size |
-| Read pipe          | O(n)       | Same                   |
-| Wake callback      | O(1)       | Scheduler-defined      |
-| Message init       | O(argc)    | Typically 1–4          |
-
-Memory overhead:
-
-* `ipc_msg_t`: ~6 bytes + 4 pointers
-  (based on `IPC_MSG_MAX_ARGS` = 4)
-* Pipe: exactly N bytes of buffer + 2 indices
-
-No dynamic heap. No fragmentation.
-
----
-
-# 6. Design Philosophy
-
-The Protoduino IPC Layer follows **three core principles**:
-
----
-
-## 6.1 Separate Structured Messages from Streaming Pipes
-
-This is the same distinction UNIX makes:
-
-### Messages
-
-* Self-contained
-* Semantic
-* Small control packets
-* RPC-like
-* Delivered via queue
-
-### Pipes
-
-* Raw bytes
-* High throughput
-* No semantic meaning per byte
-* Delivered via polling or events
-
-Trying to unify both in one structure makes everything slower.
-
----
-
-## 6.2 Choosing when to copy
-
-Messages carry pointers. Pipe writes store bytes in a ring. Use
-`ipc_pipe_read` for a private copy or `ipc_pipe_peek` and
-`ipc_pipe_discard` to process bytes where they are.
-
----
-
-## 6.3 Scheduler-Agnostic by Design
-
-Allows:
-
-* reuse in multiple schedulers
-* reuse in bootloader environments
-* aggressive unit testing outside kernel
-* multi-context integration (thread + ISR)
-
----
-
-# 7. Examples
-
----
-
-## 7.1 Structured Message Example
-
-```c
-ipc_msg_t *m = ipc_msg_alloc_from_pool(&msg_pool);
-void *argv[2] = { (void*)"/dev/uart0", (void*)115200 };
-
-ipc_msg_init(m, MSG_UART_INIT, 2, argv);
-
-/* deliver using the protoduino scheduler:
-    process_post(uart_process, PROCESS_EVENT_MSG, m);
-*/
-```
-
----
-
-## 7.2 Pipe Stream Example
-
-UART ISR:
-
-```c
-ISR(USART_RX_vect) {
-    uint8_t b = UDR0;
-    ipc_pipe_write(&uart_rx_pipe, &b, 1);
-}
-```
-
-UART process:
-
-```c
-PROCESS_THREAD(uart_process, ev, data)
-{
-    PROCESS_BEGIN();
-
-    uint8_t buf[16];
-
-    while (1) {
-        PROCESS_WAIT_EVENT();   // PROCESS_EVENT_POLL arrives on data
-
-        if (ev == PROCESS_EVENT_POLL) {
-            size_t n = ipc_pipe_read(&uart_rx_pipe, buf, sizeof(buf));
-            for (size_t i = 0; i < n; i++)
-                handle_byte(buf[i]);
-        }
+    (void)data;
+    process_uart_reader_t *self = PROCESS_SELF(uart_reader);
+    if (ev == PROCESS_EVENT_EXIT) return PT_FINALIZED;
+    if (ev == PROCESS_EVENT_INIT) {
+        ipc_pipe_init(&self->rx, self->bytes, sizeof(self->bytes),
+                      process_ipc_wake, pt_process);
+        PROCESS_SET_PIPEIN(&self->rx);
     }
-
-    PROCESS_END();
-}
-```
-
----
-
-# 8. Usage examples & integration hints
-
-## 1. Creating a message pool + sending a typed message
-
-```c
-#include "ipc.h"
-
-/* statically allocate pool memory: 8 messages of size sizeof(ipc_msg_t) */
-static uint8_t msgpool_buf[sizeof(ipc_msg_t) * 8];
-static struct ipc_pool msgpool;
-
-void setup_ipc(void) {
-    ipc_pool_init(&msgpool, msgpool_buf, sizeof(ipc_msg_t), 8);
-}
-
-/* allocate and send message (scheduler integration left to user) */
-void send_hello(void) {
-    ipc_msg_t *m = ipc_msg_alloc_from_pool(&msgpool);
-    if (!m) {
-        /* pool exhausted */
-        return;
+    if (ev == PROCESS_EVENT_POLL) {
+        uint8_t buf[16];
+        size_t n = ipc_pipe_read(PROCESS_PIPEIN(), buf, sizeof(buf));
+        for (size_t i = 0; i < n; ++i) handle_byte(buf[i]);
+        if (ipc_pipe_available(PROCESS_PIPEIN())) process_poll(pt_process);
     }
-    void *args[1] = { (void*)"world" };
-    ipc_msg_init(m, 1 /* type */, 1, args);
-    /* now post to a process: process_post(dest, PROCESS_EVENT_MSG, m); */
+    return PT_WAITING;
 }
 ```
 
-## 2. Creating a pipe and wiring it to your process scheduler
-
-```c
-#include "ipc.h"
-
-/* buffer for pipe */
-static uint8_t uart_pipe_buf[64];
-static ipc_pipe_t uart_pipe;
-
-/* wake callback example that integrates with process_poll():
- * In your process layer implement a function `void process_wake_poll(void *ctx)`
- * that calls process_poll((struct process*)ctx). Then pass that as wake_cb.
- */
-void setup_pipe(struct process *reader_proc) {
-    ipc_pipe_init(&uart_pipe, uart_pipe_buf, sizeof(uart_pipe_buf),
-                  /*wake_cb=*/process_poll_wake_cb,
-                  /*wake_ctx=*/(void*)reader_proc);
-}
-
-/* writer pushes bytes */
-void uart_rx_isr_push(const uint8_t *data, size_t len) {
-    ipc_pipe_write(&uart_pipe, data, len);
-}
-
-/* reader (in its process) does on poll:
-   uint8_t buf[16];
-   while (ipc_pipe_read(&uart_pipe, buf, sizeof(buf)) > 0) { ... }
-*/
-```
-
-Note: process_poll_wake_cb() is a small wrapper you would implement in your glue code that simply calls process_poll(reader_proc) or process_post(reader_proc, PROCESS_EVENT_POLL, NULL). We purposely don't include process.h here so the IPC remains scheduler-agnostic.
-
----
-
-# Conclusion
-
-The Protoduino **Unified IPC Layer** provides:
-
-* A **microkernel-grade messaging system**
-* A **zero-copy high-speed pipe**
-* Deterministic real-time allocations
-* Full ISR-safety
-* Power-failure hardened atomicity (via `CC_ATOMIC_RESTORE`)
-* Seamless integration with the error taxonomy
-* Full scheduler independence
-
-This IPC architecture brings Protoduino to the level of modern embedded RTOSes—while remaining under **2 KB of code**, fully static, and suitable for **ATmega and smaller controllers**.
+Enable pipelines for this example. Start the reader and let it initialize
+before connecting a writer. Detach writers and any interrupt callback
+before reclaiming the reader's storage.

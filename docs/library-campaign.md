@@ -9,7 +9,11 @@ The [button and encoder checks](#02-evidence-13-december-2026),
 [record checks](#04-evidence-13-december-2026) and
 [settings checks](#05-evidence-13-december-2026) passed in simulation.
 Protosim **07** verified CLI and MCP diagnostics. Protosim **10**
-verified the packaged servers. Take **07** here next for fixed-point control.
+verified the packaged servers. [Shared messages and direct routes](#11-and-11a-evidence-13-december-2026)
+passed **11** and **11a** in simulation. [Fixed-point PI control](#07-evidence-13-december-2026)
+passed **07** on seven simulated targets. Take **06** next with the
+simulated I²C controller from **03**. Keep the topic broker in **11b**
+for later.
 Keep I²C and SPI board verification in
 **03a** and **03c** respectively.
 The [generated UTF-8 matcher](optimization-campaign.md#generated-dfa-and-interrupt-polls)
@@ -33,11 +37,14 @@ repeatable test with each feature.
 | 03c | 03b | Hardware open | Repeat SPI loopback on a board. Capture SCK, MOSI, MISO and both selects. Check modes, rate limits, cancellation mid-byte and the next client's first byte with real peripherals. Measure hardware controller drivers separately. |
 | 04 | Optimization 01, 03–06 | Verified in simulation | Extract [bounded record parsing](records.md) from the UTF-8 regex pipe. Test CRLF, four-byte characters split across a ring, oversized input and recovery. Keep binary framing and CRC optional. |
 | 05 | Protosim 05 | Verified in simulation | Extend `sys/settings.h` with optional [recoverable writes](settings.md). Interrupt each write step. On reboot accept only the complete old or new record. Preserve the existing EEPROM format by default. |
-| 06 | 03 | Open | Read an environmental sensor without holding the bus during conversion. Check calibration and recovery after a missing response. |
-| 07 | 01 | Ready | Add fixed-point control beside `smooth`, `limit` and `curve`. Check saturation, integral windup and variable sample intervals against reference traces. |
+| 06 | 03 | Ready | Read an environmental sensor without holding the bus during conversion. Check calibration, another client's progress during a delayed conversion and recovery after a missing response. |
+| 07 | 01 | Verified in simulation | Add [fixed-point PI control](pi.md) beside `smooth`, `limit` and `curve`. Check saturation, integral windup and variable sample intervals against reference traces. |
 | 08 | 03 | Open | Drive a small display in bounded transfers. Compare page output and required RAM with a full framebuffer and exercise a delayed display. |
 | 09 | 04 | Open | Parse selected fields from streamed key-value, CSV and JSON input. Check escaping, split UTF-8, numeric overflow and configurable depth. |
 | 10 | 04 | Open | Start with one selectable serial protocol. Replay valid and damaged NMEA sentences or Modbus RTU frames with realistic timing and verify recovery. |
+| 11 | Optimization 05–06 | Verified in simulation | [Share a message](messages.md) among independent readers. Preserve UTF-8 bytes, bound wakeups, handle pressure and cleanup, and test shell and cross-core delivery. |
+| 11a | 11 green | Verified in simulation | Add [direct routes](messages.md#direct-routes) without a channel. Expose partial delivery. Check two readers on ATtiny25/45/85 and mixed builds. |
+| 11b | 11 | Deferred | Route numeric topics from multiple publishers through a broker. Budget deliveries per turn, retain upstream loans correctly and test slow readers, cancellation and topic isolation. |
 
 ## 01 evidence, 12 December 2026
 
@@ -430,3 +437,132 @@ flash stayed equal or fell by 2 to 22 bytes. With recovery enabled,
 the ATtiny85 keeper, sentinel and regulator each retained a changed
 setting over the two-pin port after a power cycle. Their flash and
 static RAM costs were 5844/306, 4970/298 and 5536/304 bytes respectively.
+
+## 07 evidence, 13 December 2026
+
+The [cooling replay](../examples/4-modules/39a-pi/39a-pi.ino) holds the
+reading at 136 for 1,024 ms with a target of 128. The existing linear
+`curve` returned 16 for all five samples. The [PI controller](pi.md)
+returned 16, 17, 20, 24 and 32. Two readings of 255 then drove both
+commands to 200. A comparison integrator that limited only the final
+output stayed at 200 through the rest of the trace, even below target.
+Accumulating only the correction that fit let PI return to 16 at the
+target and reach zero after two lower readings.
+
+Run `bash tools/test_pi.sh host avr rp2` with `PROTOSIM` pointing to the
+simulator. The [host model](../tools/tests/pi_control.c) compared 131,072
+updates and the retained bias against a double-precision reference in
+C99 and C++11. It also checked fractional carry, both directions, invalid
+limits and the 32,767 ms cutoff. The [process test](../tools/tests/pi_process.c)
+covered time wrap, 20 blocked ticks, a second writer taking the last
+slot, disconnect, pause, cancellation and reuse with both inbox settings.
+No blocked write consumed the pending input or changed the integral.
+
+The [scheduler benchmark](../tools/tests/pi_bench.ino) compares `curve`
+with `pi` at the same proportional gain of two and output limits of
+0 and 200. Each pair below gives the curve result followed by PI.
+All 64 calls to `process_run()` dispatched a second process in the same
+turn and returned to idle. The sample intervals cycled through 2, 4,
+6 and 8 ms. Times cover dispatch only. The timer resolves 4 µs on
+16 MHz AVR and 1 µs on RP2.
+
+| Target | Flash B | Static RAM B | Total µs | Longest turn µs | Stage B |
+|---|---:|---:|---:|---:|---:|
+| ATmega328P | 3782 → 4278 | 224 → 236 | 4608 → 8160 | 84 → 132 | 35 → 45 |
+| ATmega2560 | 3942 → 4438 | 224 → 236 | 4752 → 8368 | 84 → 136 | 35 → 45 |
+| RP2040 | 10796 → 11188 | 1760 → 1772 | 432 → 451 | 7 → 8 | 64 → 76 |
+| RP2350 | 10104 → 10528 | 1396 → 1408 | 258 → 320 | 5 → 5 | 64 → 76 |
+
+The first PI build used `millis()` on RP2. On RP2350 that linked a
+64-bit divider into SRAM. The [shared conversion](../src/lib/math/time_units.h)
+computes milliseconds in 16-bit digits. Compared with that first PI
+build, it saved 856 flash bytes and 896 static RAM bytes on RP2350 and
+reduced total dispatch from 335 to 320 µs. RP2040 saved 1,024 flash
+bytes with unchanged RAM and went from 468 to 451 µs. Savings depend
+on what the sketch already links. The button path computes only the
+last digit. `bash tools/test_button.sh host avr rp2` passed, including
+12,288 clock comparisons for both widths. RP2 button sizes, timing and
+pin traces matched the baseline.
+
+The [standalone replay](../tools/tests/pi_tiny.c) uses the same 64 inputs
+with explicit intervals. At 8 MHz the cycle count includes startup and
+the trace checksum through the final breakpoint.
+
+| Target | Flash B | Static RAM B | Cycles |
+|---|---:|---:|---:|
+| ATtiny25 | 196 → 494 | 10 → 14 | 6269 → 29084 |
+| ATtiny45 and ATtiny85 | 200 → 498 | 10 → 14 | 6271 → 29086 |
+
+The 12 UART commands from `39a-pi` matched on both ATmegas and both
+RP2s. These are Linux simulation results with Protosim `7c2732d`,
+avr-gcc 15.3, Arm GNU 14.2 and Pico SDK 2.2.0. A physical control loop
+still needs its own gain and stability checks.
+
+## 11 and 11a evidence, 13 December 2026
+
+At `855e705`, a second `join ticker upper` replaced `ticker > blink`
+on ATmega328P and RP2040. Four directed posts before dispatch filled
+the default three usable queue entries. A broadcast reached every
+active process and a paused consumer missed it. The [message shell](messages.md)
+keeps pipe wiring intact and lets the producer target specific readers.
+
+Order **11** passed before starting **11a**. The first run used a queued
+tick on each of 64 turns. With two readers and a two-slot channel, all
+64 ticks and 32 deliveries completed on both ATmegas and both RP chips.
+The [scheduler test](../tools/tests/ipc_messages.c) covers full queues,
+late joins, loans held over teardown, slot reuse, wakeups after release,
+round-robin input and forwarding the same UTF-8 data into a second ring.
+The [direct post test](../tools/tests/ipc_routes.c) admitted two of three
+posts into two free slots, including with prefilled private inboxes.
+
+### Comparing the transports
+
+The final [benchmark](../tools/tests/ipc_bench.ino) uses the same
+64 turns at 1 ms intervals in all builds. Each group of four turns
+includes two queued ticks and one producer poll. This leaves two event
+turns for direct posts. Both enabled builds delivered all 16 publications
+to both readers, alongside all 32 ticks. Values within each cell are
+**off / shared / direct**. The enabled totals include the sample and
+its descriptor. The shared build has two slots and two reader records.
+The direct build reserves two routes.
+
+| Target | Flash B | Static RAM B | Total dispatch µs | Longest turn µs |
+|---|---:|---:|---:|---:|
+| ATmega328P | 2642 / 4408 / 3222 | 187 / 239 / 211 | 1276 / 3320 / 1964 | 40 / 156 / 64 |
+| ATmega2560 | 2796 / 4562 / 3374 | 187 / 239 / 211 | 1308 / 3396 / 2000 | 44 / 160 / 68 |
+| RP2040 | 9760 / 11684 / 10492 | 1732 / 1808 / 1748 | 128 / 322 / 209 | 5 / 16 / 7 |
+| RP2350 | 9156 / 11108 / 9932 | 1368 / 1444 / 1384 | 75 / 207 / 139 | 3 / 11 / 5 |
+
+The [dual-core test](../tools/tests/ipc_cores.ino) fills a one-entry
+mailbox with a direct post, observes rejection of the next post, then
+delivers 64 channel messages to each of two cores and reuses a reader
+slot. RP2040 and RP2350 passed at scheduling ratios 1:1, 1:13, 13:1,
+1:64 and 64:1. The [shell sketch](../examples/5-systems/45-messages)
+passed pause, resume, removal and process exit on all four targets.
+
+### Tiny direct routes
+
+In [54-notify](../examples/6-attiny/54-notify), the source posts two
+startup notifications and exits. Both readers received the same static
+descriptor. The test samples the stack pointer after each instruction
+for 6 ms and checks both output pins and the error pin.
+
+| Target at 8 MHz | Flash B | Static RAM B | Observed stack B | Remaining B | Second output high |
+|---|---:|---:|---:|---:|---:|
+| ATtiny25 | 1836 | 70 | 28 | 30 | 342 µs |
+| ATtiny45 | 1844 | 70 | 28 | 158 | 344 µs |
+| ATtiny85 | 1864 | 90 | 28 | 394 | 358 µs |
+
+With both features off, the ATtiny25/45/85 keeper and ATtiny85 port
+matched the baseline sizes. The port still ends at its 5120-byte slot
+boundary. The shell reserves `sub` and `unsub` even in disabled builds,
+so these commands cannot pause a process or disconnect a pipe. That
+guard costs 38 flash bytes on both ATmegas in `40-shell`, 96 on RP2040
+and 112 on RP2350. Static RAM is unchanged.
+
+Reproduce with `bash tools/test_ipc_messages.sh host avr rp2`.
+`tools/test_process_lifecycle.sh avr rp2`, all 33 `tools/test_systems.sh`
+checks and `tools/test_loader_memory.sh` also passed. Builds used
+avr-gcc 15.3 (ATmegas at 16 MHz), Arm GNU 14.2 and Pico SDK 2.2.0 with
+Linux Protosim `7c2732d`. Times and stack usage describe these simulations.
+Measure again on hardware with the application's interrupts and load.

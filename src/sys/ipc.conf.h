@@ -14,4 +14,27 @@
 #define IPC_CONF_FAST_BYTE 0
 #endif
 
+/* Set for every translation unit. Zero leaves the scheduler unchanged. */
+#ifndef IPC_CONF_CHANNELS
+#define IPC_CONF_CHANNELS 0
+#endif
+#ifndef IPC_CONF_SUBSCRIBERS
+#define IPC_CONF_SUBSCRIBERS 4
+#endif
+/* Global number of direct producer/consumer pairs. No ring per route. */
+#ifndef IPC_CONF_ROUTES
+#define IPC_CONF_ROUTES 0
+#endif
+#define IPC_MESSAGES_ENABLED (IPC_CONF_CHANNELS || IPC_CONF_ROUTES)
+#if IPC_CONF_CHANNELS < 0 || IPC_CONF_CHANNELS > 255
+#error "IPC_CONF_CHANNELS must be 0..255"
+#endif
+#if IPC_CONF_SUBSCRIBERS < 1 || IPC_CONF_SUBSCRIBERS > 8
+#error "IPC_CONF_SUBSCRIBERS must be 1..8"
+#endif
+#if IPC_CONF_ROUTES < 0 || IPC_CONF_ROUTES > 255 || \
+    (IPC_CONF_CHANNELS && IPC_CONF_ROUTES + IPC_CONF_SUBSCRIBERS > 255)
+#error "IPC_CONF_ROUTES and any channel subscribers must fit a byte index"
+#endif
+
 #endif

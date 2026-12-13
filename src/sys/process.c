@@ -21,6 +21,9 @@
 
 #include "process.h"
 #include "ipc.h"
+#if IPC_MESSAGES_ENABLED
+#include "ipc_messages.h"
+#endif
 
 /* ================================================================== */
 /* §A  Private types & static storage                                  */
@@ -402,6 +405,9 @@ static void request_poll(struct process *p)
  * Private inbox indices are reset by process_start(). */
 static void process_unlink(struct process *p)
 {
+#if IPC_MESSAGES_ENABLED
+  ipc_process_exit(p);
+#endif
 #if PROCESS_CONF_CORES > 1
   if (!retire_mail(p)) {
     p->retiring = 1;

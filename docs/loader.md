@@ -102,7 +102,8 @@ with another event of its own fills the event queue.
 ## The shell
 
 `mod/shell.h` is a process that reads a line, carries it out and writes the
-answer. Only the first letter of a command counts.
+answer. Most commands accept a single letter. Spell `sub` and `unsub` in
+full to distinguish them from `stop` and `unjoin`.
 
 | Command | Effect |
 |---------|--------|
@@ -111,13 +112,26 @@ answer. Only the first letter of a command counts.
 | `kill <name>` | End a process. |
 | `mods` | The modules that can be run: number, name, `+` when running. |
 | `run <number>` | Start a module. |
-| `ipc` | Connections: `ticker > blink`. |
+| `ipc` | Show pipes such as `ticker > blink` and message subscriptions such as `temp => log all`. |
+| `sub <a> <b> [mode]`, `unsub <a> <b>` | Add or remove one [message subscription](messages.md) from producer `a` to reader `b` when messaging is enabled. |
 | `join <a> <b>`, `unjoin <a>` | Connect the output of `a` to the input of `b`; take it away. |
 | `write <name> text` | Write text to the input of a process. |
 | `log` | What the kernel logged: name, severity, event, code. |
 | `get <number>`, `del <number>` | Receive a module into a flash slot; remove it. Only with the loader. |
 
-The sketch lists the modules the shell may start:
+In [45-messages](../examples/5-systems/45-messages/45-messages.ino), try
+`sub temp screen latest` and `sub temp log all`. Run `ipc` to see both
+subscriptions. `unsub temp screen` leaves the logger and all pipes connected.
+
+The shared modes are `all` (wait for space), `latest` (replace unread
+samples) and `drop` (discard the oldest unread sample on wrap). The
+`direct` mode sends a queued event to each reader. The default is `all`
+when channels are enabled and `direct` in a routes-only build. A duplicate
+link, an unsupported mode or an attempt to unsubscribe a reader holding
+a message returns `?`. See [message ownership](messages.md#ownership-and-cost)
+before connecting a long-running consumer.
+
+The sketch lists the modules the shell may start.
 
 ```cpp
 #include <mod/shell.h>
@@ -141,13 +155,13 @@ void setup(void)
 | Setting | Meaning |
 |---------|---------|
 | `SHELL_CONF_DEVICE` | The device the shell talks on; `serial_process0_proc` by default. |
-| `SHELL_CONF_LINE` | Longest command line, 24 characters by default. |
+| `SHELL_CONF_LINE` | Command buffer including the terminating zero. Defaults to 24 bytes, or 40 with message subscriptions. |
 | `SHELL_CONF_ECHO` | Echo what is typed; on by default. |
 | `SHELL_CONF_READONLY` | A monitor: `ps`, `mods`, `ipc` and `log` only. Whoever sits at the line can look at the system and cannot change it (`examples/5-systems/43-monitor`). |
 
 On a part without a USART the line is `sys/process/softserial.h`: a serial
 device on two pins (RX PB0, TX PB1, 9600 baud, half duplex). The shell with
-three modules takes 5,914 bytes of flash and 275 bytes of RAM on an ATtiny85
+three modules takes 5,852 bytes of flash and 275 bytes of RAM on an ATtiny85
 (`examples/5-systems/41-shell-tiny85`).
 
 ## Flash slots and the loader
@@ -286,11 +300,13 @@ name and address from the `.elf` file of the sketch:
 node tools/port.mjs 50-port.elf --port /dev/ttyUSB0 ps mods "join ticker blink" ipc
 ```
 
-The commands and what they print are those of the shell on the part: `ps`,
-`mods`, `ipc`, `log`, `stop`, `cont`, `kill`, `run`, `join`, `unjoin`,
-`write`, and with flash slots `get` and `del`. Without a command the tool
-reads them from its input. It first checks that the part runs the file it
-was given.
+The PC port supports `ps`, `mods`, `ipc`, `log`, `stop`, `cont`, `kill`,
+`run`, `join`, `unjoin`, `write` and, with flash slots, `get` and `del`.
+Here `ipc` lists pipes. The `sub` and `unsub` commands belong to the
+on-device shell. For a small board without that shell, wire subscriptions
+in the sketch as in [54-notify](../examples/6-attiny/54-notify/54-notify.ino).
+Without a command the tool reads commands from its input. It first checks
+that the part runs the file it was given.
 
 #### How far the door opens
 
@@ -597,26 +613,37 @@ of `talk.mjs`.
 
 ## Figures
 
-Built with avr-gcc 7.3.0, `-Os` and link-time optimisation.
+Built with avr-gcc 15.3.0, `-Os` and link-time optimisation using
+`tools/build_sketch.sh`. ATmegas ran at 16 MHz and ATtinys at 8 MHz.
+The [message sketches](messages.md) use the flags in their build examples.
+Other rows use the defaults, including shared call prologues for `50-port`.
+These figures describe complete sketches with different sets of processes.
+See the [same-workload comparison](library-campaign.md#11-and-11a-evidence-13-december-2026)
+to measure the added cost of each message transport.
 
-| System | Part | Flash | RAM |
+| System | Part | Flash B | Static RAM B |
 |--------|------|-------|-----|
-| `40-shell`: shell, ticker, blink, upper, vcc | ATmega328P | 7,430 | 517 |
-| `41-shell-tiny85`: shell, ticker, blink, vcc, two-pin serial line | ATtiny85 | 5,914 | 275 |
-| `42-shell-loader`: shell, ticker, blink, two slots, loader | ATmega328P | 8,738 | 970 |
-| the same | ATmega2560 | 8,906 | 1,116 |
-| `43-monitor`: monitor, ticker, blink, vcc, upper, keeper | ATmega328P | 6,990 | 557 |
-| `50-port`: port at level 4, ticker, blink, two slots, two-pin serial line | ATtiny85 | 5,151 | 301 |
+| `40-shell` with ticker, blink, upper and vcc | ATmega328P | 7,550 | 613 |
+| `41-shell-tiny85` with ticker, blink, vcc and two-pin serial | ATtiny85 | 5,852 | 275 |
+| `42-shell-loader` with ticker, blink, two slots and loader | ATmega328P | 8,716 | 1,066 |
+| `42-shell-loader` | ATmega2560 | 8,912 | 1,212 |
+| `43-monitor` with ticker, blink, vcc, upper and keeper | ATmega328P | 7,030 | 653 |
+| `45-messages` with one shared channel and two subscribers | ATmega328P | 8,878 | 643 |
+| `50-port` at level 4 with ticker, blink, two slots and two-pin serial | ATtiny85 | 5,120 | 298 |
+| `54-notify` with two direct routes and no shell | ATtiny25 | 1,836 | 70 |
 
-| Loadable module, ATmega328P | Flash in its slot |
-|-----------------------------|-------------------|
-| `blink` | 211 |
-| `upper` | 303 |
-| `ticker` | 480 |
-| `vcc` | 645 |
+The following modules were built for slot 0 of `42-shell-loader` on
+ATmega328P. Each slot has 1,024 bytes of flash and 48 bytes of RAM.
 
-The Arduino IDE builds the same sketches about 200 bytes larger, because its
-core brings more than the stand-in of `tools/core`.
+| Loadable module | Flash B | RAM B |
+|---|---:|---:|
+| `blink` | 203 | 33 |
+| `upper` | 275 | 37 |
+| `ticker` | 388 | 25 |
+| `vcc` | 543 | 31 |
+
+An Arduino board core can change the linked size. Check the final build
+against the slot boundary before loading modules.
 
 ## Limits
 

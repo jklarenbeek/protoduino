@@ -13,6 +13,7 @@
 5. [Writing Thread Bodies](#5-writing-thread-bodies)
 6. [The Scheduler Loop](#6-the-scheduler-loop)
 7. [Events & Polling](#7-events--polling)
+   - [Message subscriptions](#77-message-subscriptions)
 8. [IPC Pipes](#8-ipc-pipes)
 9. [Structured Logging](#9-structured-logging)
 10. [Pools & Multiple Instances](#10-pools--multiple-instances)
@@ -544,7 +545,7 @@ entered the mailbox. Safe to call from an ISR. `p == NULL` broadcasts on this co
 // Directed event with payload:
 process_post(&logger_proc.base, PROCESS_EVENT_MSG, &my_payload);
 
-// Broadcast — every active process receives it:
+// Broadcast to runnable processes on this core at dispatch time
 process_post(NULL, MY_CUSTOM_EVENT, NULL);
 
 // From an ISR (identical behaviour, self-documenting name):
@@ -610,7 +611,7 @@ static void on_rx_byte(uint_fast8_t b) {
 | `PROCESS_EVENT_POLL` | `0x02` | The poll pass delivers this before queued events. | `NULL` |
 | `PROCESS_EVENT_EXIT` | `0x03` | Scheduler cleanup step. An explicit post to a live process is an ordinary event and requires a handler. | `NULL` during cleanup |
 | `PROCESS_EVENT_ERROR` | `0xFF` | Sent to the logger by `process_log()` for every log entry. | `struct error_info *` |
-| `PROCESS_EVENT_MSG` | `0x96` | User-directed message (`EVENT_MSGQ_SEC`). If leaked on exit, a warning is logged. | application-defined |
+| `PROCESS_EVENT_MSG` | `0x96` | Directed message, including [direct routes](messages.md#direct-routes). | `const ipc_msg_t *` for direct routes, otherwise application-defined |
 | `PROCESS_EVENT_PIPE` | `0x44` | Pipe data ready notification (`EVENT_PIPE_READY`). | `ipc_pipe_t *` |
 
 ### 7.5 Custom events
@@ -642,6 +643,31 @@ ring, even though polling alone cannot starve queued events.
 ```
 
 > **MEMORY COST** — Each inbox slot costs `sizeof(process_event_t) + sizeof(process_data_t)` bytes. On AVR that is 3 bytes/slot. An eight-slot inbox costs 24 bytes plus two one-byte indices per process on AVR.
+
+---
+
+### 7.7 Message subscriptions
+
+Include [sys/ipc_messages.h](../src/sys/ipc_messages.h) for a producer
+with multiple independent readers. Enable the adapter across the whole
+build. Both transports work with `PROCESS_CONF_PIPELINES=0`.
+
+| Path | Producer | Consumer | Under pressure |
+|---|---|---|---|
+| [Shared channel](messages.md#shared-channels) | `ipc_publish(channel, message)` | On `PROCESS_EVENT_POLL`, try `ipc_receive(&delivery)`. Use the message and call `ipc_release(&delivery)`. | A blocked publication has no partial deliveries. Retry on the producer's next poll. |
+| [Direct route](messages.md#direct-routes) | `ipc_send(producer, message)` | On `PROCESS_EVENT_MSG`, read the immutable descriptor in `data`. | One directed post per route. Check the accepted and rejected counts. |
+
+A shared reader keeps one zero-initialized `ipc_delivery_t` in its
+process instance. The poll carries no payload. Several publications can
+coalesce into a single poll, and the same process might also have pipe
+work. Handle one message per turn. Release schedules another poll if
+more work remains. The cursor rotates between subscribed sources.
+
+When a process exits, the scheduler removes its subscriptions after its
+last cleanup turn and before its storage becomes reusable. The channel
+retains a reader's outstanding loan if the producer exits first.
+[Ownership rules](messages.md#ownership-and-cost) cover pause, restart
+and cancellation. See [RP2 delivery](rp2.md) for cross-core behavior.
 
 ---
 
@@ -934,7 +960,8 @@ Processes are inserted into a singly-linked list sorted by `prio` (lower numeric
 ## 11. Configuration Reference
 
 Set overrides in `src/protoduino-config.h` or pass the same definitions to
-every file in the build. The defaults live in `src/sys/process.conf.h`.
+every file in the build. Scheduler defaults live in [process.conf.h](../src/sys/process.conf.h)
+and subscription defaults in [ipc.conf.h](../src/sys/ipc.conf.h).
 
 The shared queue, enabled inboxes and cross-core mailboxes use byte
 indices. Each ring accepts 1–256 slots, with one slot reserved to
@@ -952,6 +979,9 @@ cleanup.
 | `PROCESS_CONF_PIPELINES` | `1` | `6 bytes` per process | Enable IPC pipe fields. Set to `0` to strip pipes entirely. |
 | `PROCESS_CONF_PIPELINES_MAX_STAGES` | `3` | compile-time only | Maximum stages in a pipeline chain. |
 | `PROCESS_CONF_NO_PROCESS_NAMES` | *(undef)* | ~20 bytes flash saved per process | Define to strip PROGMEM name strings. |
+| `IPC_CONF_CHANNELS` | `0` | One pointer per registry entry | Maximum number of bound or draining channels. Each sketch declares its own rings. |
+| `IPC_CONF_SUBSCRIBERS` | `4` | One pointer per reader slot per channel | Set to 1–8. Each slot identifies a different consumer. |
+| `IPC_CONF_ROUTES` | `0` | Two pointers per entry | Total number of direct producer/consumer pairs. |
 
 ### 11.1 Minimal-footprint configuration
 
@@ -1182,6 +1212,22 @@ The rotating error pool is a circular array of `PROCESS_CONF_ERROR_POOL_SIZE` en
 | `process_post(p, ev, data)` | Enqueue event atomically — ISR-safe. |
 | `process_post_from_isr(p, ev, data)` | Identical to `process_post`; ISR call-site alias. |
 | `process_lookup_n(segment, len)` | Find first process matching RAM name fragment. |
+
+### Message subscriptions
+
+The [message guide](messages.md) shows build flags and working examples.
+
+| Function | Purpose |
+|---|---|
+| `ipc_bind(channel, producer)` | Bind one static channel to its live source. |
+| `ipc_subscribe(producer, reader, policy)` | Connect an active pair with `IPC_ALL`, `IPC_LATEST`, `IPC_DROP` or `IPC_DIRECT`. |
+| `ipc_unsubscribe(producer, reader)` | Remove the pair. Release any borrowed message first. |
+| `ipc_subscriber(producer, index, &policy)` | Enumerate current readers from index zero. Returns `NULL` at the end. |
+| `ipc_publish(channel, message)` | Publish an immutable reference. Check for `IPC_PUBLISHED` explicitly. |
+| `ipc_receive(&delivery)` | Borrow the current reader's next available message. |
+| `ipc_release(&delivery)` | Return the loan from that same process. |
+| `ipc_in_use(channel, message)` | Check whether any pending or borrowed slot still refers to this descriptor. |
+| `ipc_send(producer, message)` | Attempt one queued post for each direct route and return the counts. |
 
 ### Logging functions
 

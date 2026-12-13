@@ -7,10 +7,11 @@
 static void timestamps(void)
 {
   const uint64_t ends[] = {1000, 65536000, UINT64_C(1) << 32,
-                           UINT64_C(1) << 48, UINT64_MAX};
+                           UINT64_C(1000) << 32, UINT64_C(1) << 48, UINT64_MAX};
   for (unsigned i = 0; i < sizeof(ends) / sizeof(*ends); ++i) {
     for (unsigned offset = 0; offset < 2048; ++offset) {
       uint64_t us = ends[i] + offset - 1024;
+      assert(time_ms32_from_us64(us) == (uint32_t)(us / 1000));
       assert(button_ms_from_us(us) == (uint16_t)(us / 1000));
     }
   }

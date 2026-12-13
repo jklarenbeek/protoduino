@@ -35,7 +35,8 @@ An enhanced version of Adam Dunkels' stackless coroutines, adding native excepti
 ### 3. [Inter-Process Communication](./docs/ipc.md) (IPC)
 Flexible primitives for data exchange between processes and ISRs.
 - **Implementation**: [`src/sys/ipc.h`](./src/sys/ipc.h), [`src/sys/pt/pipe.h`](./src/sys/pt/pipe.h)
-- **Mechanisms**: Structured **Messages** (RPC-style) and Streaming **Pipes** (ring buffers).
+- [Message subscriptions](./docs/messages.md) let one producer feed multiple processes. Choose [shared channels](./docs/messages.md#shared-channels) for independent readers or [direct routes](./docs/messages.md#direct-routes) for small notifications. Both are opt-in.
+- The shell shows `temp => log all` for messages and `log > serial:0` for a byte pipe.
 
 ### 4. [Event-Error Ontology](./docs/ontology.md)
 A mathematically rigorous 8-bit taxonomy for system states, events, and errors.
@@ -50,6 +51,7 @@ Process types you connect instead of write, a command line for a running system,
 - [Debounce buttons and read rotary encoders](./docs/buttons.md) in plain C or C++. The optional `button` process sends one byte per event.
 - [Queue I²C transactions](./docs/i2c.md) from multiple clients in C or C++. Try the optional scheduler process with a simulated register device. Physical controllers still need a driver.
 - [Share an SPI bus](./docs/spi.md) across devices with different clock rates, modes and bit orders. Start with the standalone C or C++ queue and add the scheduler process or software GPIO driver as needed.
+- [Control a fan with fixed-point PI](./docs/pi.md) using four bytes of state. The optional `pi` process accepts byte samples and pauses integration when its output is blocked.
 - **Small parts**: on an ATtiny85, 45 or 25 the shell moves to the PC and the part keeps a [port](./src/mod/port.h); three appliances show it: a [keeper](./examples/6-attiny/51-keeper) for another board, a [sentinel](./examples/6-attiny/52-sentinel) that sleeps and records, a [regulator](./examples/6-attiny/53-regulator).
 
 ### 6. [Unicode & UTF-8 Support](./docs/unicode.md)
@@ -147,9 +149,11 @@ Most examples in this repository include a `.ino` file. These folders also defin
 | [**Scheduler**](./docs/scheduler.md) | Kernel architecture, priority, and lifecycle. |
 | [**Optimization campaign**](./docs/optimization-campaign.md) | AVR and RP2 measurements, regression tests and open work orders. |
 | [**Library campaign**](./docs/library-campaign.md) | Reusable drivers, process adapters, examples and measured costs. |
+| [**Fixed-point PI control**](./docs/pi.md) | Gains, sampling intervals, output limits and a cooling example with a replayable trace. |
 | [**Memory diagnostics**](./docs/optimization-campaign.md#heap-gap-and-module-budgets) | How to read `free_mem()`, sketch sizes and module stack measurements. |
 | [**Protothreads v2**](./docs/protothreads.md) | Exception handling, yielding, and state machines. |
 | [**IPC**](./docs/ipc.md) | Deep dive into Messages and Pipes. |
+| [**Message subscriptions**](./docs/messages.md) | Build flags, shell walkthrough, delivery policies, message lifetime and the ATtiny example. |
 | [**Serial and UART**](./docs/serial.md) | Buffered I/O, receive callbacks and transmission progress. |
 | [**Ontology**](./docs/ontology.md) | The mathematical framework for error/event duality. |
 | [**Common Errors**](./docs/common-errors.md) | Comprehensive list of ontological error codes. |
@@ -172,7 +176,7 @@ Most examples in this repository include a `.ino` file. These folders also defin
 ## 📂 Project Structure
 
 - `src/sys/`: Core kernel, protothreads, IPC, the ELF stream and the load thread.
-- `src/mod/` contains process types for pipelines, including ticker, button, blink, upper, vcc, shell, loader, port, sense, pulse, smooth, limit, curve, pwm, record and keeper.
+- `src/mod/` contains process types for pipelines, including ticker, button, blink, upper, vcc, shell, loader, port, sense, pulse, smooth, limit, curve, pi, pwm, record and keeper.
 - `src/lib/` contains utility libraries for UTF-8, input, I²C, SPI, math and ring buffers.
 - `src/cpu/avr/`: Hardware-specific UART, clock and flash drivers.
 - `boot/`: The bootloader and the script that builds it.

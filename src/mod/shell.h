@@ -6,8 +6,8 @@
 /* shell: a command line for the processes of a running system.
  *
  * The shell is a process like any other. It reads a line from its input,
- * carries it out and writes the answer to its output. Only the first letter
- * of a command counts, so "ps" and "p" are the same.
+ * carries it out and writes the answer to its output. "ps" and "p" are
+ * the same. Spell "sub" and "unsub" in full to distinguish stop and unjoin.
  *
  *   ps                 processes: name, state, priority
  *                      I started  R running  W waiting  P paused  X ending
@@ -18,7 +18,9 @@
  *   run <number>       start a module
  *   get <number>       receive a module into a flash slot (XMODEM-CRC)   [1]
  *   del <number>       end the module of a flash slot and take it out    [1]
- *   ipc                connections: "ticker > blink"
+ *   ipc                pipes "ticker > blink" and messages "temp => led all"
+ *   sub <a> <b> [mode] subscribe b to messages from a
+ *   unsub <a> <b>      remove just this subscription
  *   join <a> <b>       connect the output of a to the input of b
  *   unjoin <a>         take the output of a away
  *   write <name> text  write text to the input of a process
@@ -47,12 +49,19 @@
  */
 
 #include <sys/process.h>
+#if IPC_MESSAGES_ENABLED
+#include <sys/ipc_messages.h>
+#endif
 #if defined(__AVR__)
 #include <avr/pgmspace.h>
 #endif
 
 #ifndef SHELL_CONF_LINE
+#if IPC_MESSAGES_ENABLED
+#define SHELL_CONF_LINE 40
+#else
 #define SHELL_CONF_LINE 24
+#endif
 #endif
 
 #ifndef SHELL_CONF_ECHO
@@ -120,6 +129,9 @@ static const char shell_help[] CC_PROGMEM =
   "ps mods ipc log"
 #else
   "ps stop cont kill mods run ipc join unjoin write log"
+#if IPC_MESSAGES_ENABLED
+  " sub unsub"
+#endif
 #if SHELL_LOADER
   " get del"
 #endif
@@ -186,9 +198,15 @@ static uint8_t shell_first(const process_shell_t *s)
   const char *word;
 
   shell_word(s, 0, &word);
+  /* Even with messaging off, a subscription must never stop a process
+   * or take its pipe away. Keep the existing s and u shortcuts. */
+  if ((word[0] == 's' && word[1] == 'u') ||
+      (word[0] == 'u' && word[1] == 'n' && word[2] == 's'))
+    return '!';
   return (uint8_t)word[0];
 }
 
+#if !SHELL_CONF_READONLY
 // the process the n-th word names
 static struct process *shell_process(const process_shell_t *s, uint8_t n)
 {
@@ -197,6 +215,7 @@ static struct process *shell_process(const process_shell_t *s, uint8_t n)
 
   return len ? process_lookup_n(word, len) : NULL;
 }
+#endif
 
 // the pipe a process writes into, and the one that is written to reach it.
 // A device publishes them the other way round (see process_connect()).
@@ -279,6 +298,31 @@ static void shell_line_ipc(process_shell_t *s, const struct process *p)
   shell_eol(s);
 }
 
+#if IPC_MESSAGES_ENABLED
+static uint8_t shell_line_subscription(process_shell_t *s)
+{
+  ipc_policy_t policy;
+  struct process *p = ipc_subscriber(s->it, s->i++, &policy);
+  if (!p) return 0;
+  shell_text(s, s->it->name);
+  shell_text(s, PSTR(" => "));
+  shell_text(s, p->name);
+  switch (policy) {
+#if IPC_CONF_CHANNELS
+    case IPC_ALL:    shell_text(s, PSTR(" all")); break;
+    case IPC_LATEST: shell_text(s, PSTR(" latest")); break;
+    case IPC_DROP:   shell_text(s, PSTR(" drop")); break;
+#endif
+#if IPC_CONF_ROUTES
+    case IPC_DIRECT: shell_text(s, PSTR(" direct")); break;
+#endif
+    default: break;
+  }
+  shell_eol(s);
+  return 1;
+}
+#endif
+
 static void shell_line_log(process_shell_t *s, const struct error_info *e)
 {
   shell_text(s, e->source ? e->source->name : NULL);
@@ -354,6 +398,31 @@ static uint8_t shell_command(process_shell_t *s, struct process *self, uint8_t c
   if (p == NULL)
     return 0; // nobody by that name
 
+#if IPC_MESSAGES_ENABLED
+  if (cmd == '!')
+  {
+    struct process *reader = shell_process(s, 2);
+    if (!reader || shell_word(s, 4, &word)) return 0;
+    len = shell_word(s, 0, &word);
+    if (len == 5 && !strncmp_P(word, PSTR("unsub"), 5))
+      return !shell_word(s, 3, &word) && ipc_unsubscribe(p, reader);
+    if (len != 3 || strncmp_P(word, PSTR("sub"), 3)) return 0;
+    len = shell_word(s, 3, &word);
+#if IPC_CONF_ROUTES
+    if ((!IPC_CONF_CHANNELS && !len) || (len == 6 && !strncmp_P(word, PSTR("direct"), 6)))
+      return ipc_subscribe(p, reader, IPC_DIRECT);
+#endif
+#if IPC_CONF_CHANNELS
+    if (!len || (len == 3 && !strncmp_P(word, PSTR("all"), 3)))
+      return ipc_subscribe(p, reader, IPC_ALL);
+    if (len == 6 && !strncmp_P(word, PSTR("latest"), 6))
+      return ipc_subscribe(p, reader, IPC_LATEST);
+    if (len == 4 && !strncmp_P(word, PSTR("drop"), 4))
+      return ipc_subscribe(p, reader, IPC_DROP);
+#endif
+    return 0;
+  }
+#endif
   if (cmd == 's')
     return (uint8_t)process_pause(p);
   if (cmd == 'c')
@@ -426,12 +495,29 @@ static void shell_more(process_shell_t *s)
       {
         if (list == 'p')
           shell_line_process(s, s->it);
-        else
+        else {
           shell_line_ipc(s, s->it);
+#if IPC_MESSAGES_ENABLED
+          s->i = 0;
+          s->list = 'a';
+          continue;
+#endif
+        }
         s->it = process_next(s->it);
         s->list = list;
       }
     }
+#if IPC_MESSAGES_ENABLED
+    else if (list == 'a')
+    {
+      if (shell_line_subscription(s))
+        s->list = list;
+      else {
+        s->it = process_next(s->it);
+        s->list = 'i';
+      }
+    }
+#endif
     else if (list == 'm')
     {
       if (s->i < shell_module_count + SHELL_SLOTS)

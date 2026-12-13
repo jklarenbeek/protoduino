@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "../math/time_units.h"
 
 /* One logical level per sample. Zero-initialized state starts released.
  * Use the same units for timestamps and intervals. Check a running timer
@@ -21,18 +22,10 @@ typedef struct {
   uint8_t pending : 1;
 } button_t;
 
-/* Low 16 bits of a millisecond timestamp from a 64-bit microsecond clock.
- * Long division in 16-bit digits keeps each intermediate below 65536000.
- * Dropping whole groups of 1000 in the upper digits changes the quotient
- * by a multiple of 65536. This avoids linking a 64-bit divider on RP2. */
+/* Keep the low 16 bits for the button's short debounce intervals. */
 static inline uint16_t button_ms_from_us(uint64_t us)
 {
-  uint32_t high = (uint32_t)(us >> 32);
-  if (!high)
-    return (uint16_t)((uint32_t)us / 1000u);
-  uint32_t middle = ((high % 1000u) << 16) | (uint16_t)(us >> 16);
-  uint32_t low = ((middle % 1000u) << 16) | (uint16_t)us;
-  return (uint16_t)(low / 1000u);
+  return time_ms16_from_us64(us);
 }
 
 static inline uint8_t button_step(button_t *s, bool down, uint16_t now, uint16_t debounce)

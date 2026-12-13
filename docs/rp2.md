@@ -54,7 +54,8 @@ mark. See the [measurements](optimization-campaign.md#heap-gap-and-module-budget
 |---|---|---|---|
 | Protothreads, scheduler, events, errors | tested | single-core scheduler tested | portable |
 | `free_mem()` with Pico SDK newlib | tested | tested with polled UART | single-core snapshot while allocation is idle |
-| IPC: messages, pipes, pools | tested | pipe transfers tested | portable; `CC_ATOMIC_RESTORE()` saves PRIMASK and restores it when the block is left, a `return` too |
+| IPC pipes and pools | tested | tested | `CC_ATOMIC_SHARED()` protects transfers and free-list changes across cores. |
+| [Message subscriptions](messages.md) | tested | tested | Shared channels and direct routes ran together under mailbox pressure at five core scheduling ratios. |
 | Timers, the tick (`TICK_SOURCE_CLOCK`) | tested | builds | the 1 MHz timer (`time_us_32()`) |
 | Idle: `PROCESS_SLEEP_WAIT` | tested: the shell is asleep 99.7% | builds | WFE until an interrupt, an event or an alarm at the next tick; `process_poll()` and `process_post()` send an event (SEV), which is latched |
 | Idle: `PROCESS_SLEEP_DEEP` | not ported | not ported | dormant needs the clocks set up again after the wake, and cannot be tested in protosim: the build stops with an error |
@@ -167,6 +168,15 @@ void loop1(void)  { process_loop(); }
   with the receiver.
 - **A broadcast** (`process_post(NULL, ...)`) reaches the processes of the
   core that posts it: each core has its own tick.
+- **[Message subscriptions](messages.md)** can target readers on either
+  core. Register each endpoint after its owner starts it. A shared
+  publication keeps the message in the ring and sends a poll to each
+  reader. Even with a full mailbox, the remote poll can coalesce. A
+  direct post needs a mailbox slot for each remote reader. Inspect
+  `ipc_send_result_t.rejected` before assuming all posts were queued.
+  The [two-core test](../tools/tests/ipc_cores.ino) exercises both paths
+  with one usable mailbox slot. Run `bash tools/test_ipc_messages.sh rp2`
+  to repeat it on RP2040 and RP2350 in Protosim.
 - **`process_next()`, `process_lookup()` and `process_reader()`** see the
   processes of both cores: `ps` in the shell lists them all.
 - **Pipes and pools** use `CC_ATOMIC_SHARED()` to disable interrupts on

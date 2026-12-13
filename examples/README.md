@@ -64,6 +64,7 @@ sketch decides what is connected to what.
 | [`37-i2c`](4-modules/37-i2c) | Write and read a simulated [I²C register device](../docs/i2c.md) with two queued requests. UART0 prints `24°C` at 9600 baud. No wiring required. |
 | [`38-spi`](4-modules/38-spi) | Share a [software SPI bus](../docs/spi.md) between two devices. UART0 prints `SPI ✓` at 9600 baud. Use the built-in loopback or connect MOSI to MISO with `SPI_EXAMPLE_GPIO=1`. |
 | [`39-records`](4-modules/39-records) | Count [UTF-8 record](../docs/records.md) bytes in place. Send LF or CRLF lines to UART0 at 9600 baud. Get a count from `0` to `8`, `!` for malformed input or `+` for overflow. |
+| [`39a-pi`](4-modules/39a-pi) | Replay a [fixed-point PI controller](../docs/pi.md) with irregular sample times and a saturated fan command. UART0 prints 12 commands at 9600 baud. No wiring required. |
 
 ## 5 Systems
 
@@ -77,6 +78,7 @@ while the system runs.
 | `42-shell-loader` | ATmega328P, ATmega2560 | Flash slots: `get` receives a module that was not part of the sketch, `del` removes it. Needs a bootloader that programs pages for the running system. |
 | `43-monitor` | ATmega328P, ATmega2560 | A finished system: modules chosen and connected by the sketch, and a shell that can only look. |
 | [`44-settings`](5-systems/44-settings) | ATmega328P, ATmega2560 | Change the LED pattern with `tools/port.mjs` at 9600 baud. [Recoverable settings](../docs/settings.md) keep a complete pattern across interrupted saves. |
+| [`45-messages`](5-systems/45-messages) | ATmega328P, ATmega2560, RP2040, RP2350 | Connect two subscribers to a temperature source, pause one and resume it. See [message options and build flags](../docs/messages.md). |
 
 `docs/loader.md` is the manual for this track: modules, the shell, flash slots,
 the bootloader and the tools.
@@ -95,8 +97,9 @@ asked. What is left is room for work.
 | `51-keeper` | ATtiny85, 45, 25 | A chip that looks after a bigger board: resets it when its heartbeat stops, holds it in reset while the supply is low, resets it on request, and counts what it did in EEPROM. |
 | `52-sentinel` | ATtiny85, 45, 25 | Asleep nearly always: wakes on its watchdog, measures the temperature of the chip and its supply, keeps the last samples and the extremes in EEPROM. |
 | `53-regulator` | ATtiny85, 45, 25 | `sense \| smooth \| curve \| pwm`: a signal in, a smooth answer out. A fan that follows a temperature, as built. |
+| [`54-notify`](6-attiny/54-notify) | ATtiny85, 45, 25 | Send a startup message to two output processes using [direct routes](../docs/messages.md#direct-routes). |
 
-Three things run through the last three:
+The keeper, sentinel and regulator have three things in common.
 
 - **A byte is a sample.** The modules for signals (`sense`, `pulse`,
   `smooth`, `limit`, `curve`, `pwm`, `record`) pass numbers from 0 to 255,
@@ -132,8 +135,10 @@ Terminal output and input, independent of tracks 4 to 6.
 - **protosim.** `tools/build_sketch.sh <mcu> <f_cpu> <sketch.ino>` builds a
   sketch with avr-gcc alone and writes `tools/out/<sketch>-<mcu>.elf`, which
   protosim runs. `tools/talk.mjs --sim "<protosim> <file.elf> -m <mcu>" ps mods`
-  then holds a conversation with a shell. `tools/test_systems.sh` does both for
-  every system of tracks 5 and 6.
+  then holds a conversation with a shell. `tools/test_systems.sh` checks
+  the shell, loader and ATtiny appliances. Run
+  `bash tools/test_ipc_messages.sh host avr` for `45-messages` and
+  `54-notify`. Add `rp2` for the RP2040 and RP2350 shell and cross-core tests.
 - **PlatformIO.** The repository is an Arduino library with a
   `library.properties`, so `pio ci --lib . --board uno examples/4-modules/30-ticker-blink`
   builds an example against it. This has not been run for this revision: the
@@ -143,4 +148,6 @@ Terminal output and input, independent of tracks 4 to 6.
   `attiny45`, `attiny25`). In the Arduino IDE they need an ATtiny core such as
   ATTinyCore; that has not been tried. protosim runs them with
   `-m attiny85 -f 8000000 --soft-uart B0,B1,9600`, which puts their serial
-  line of two pins on its pseudo terminal.
+  line of two pins on its pseudo terminal. The `54-notify` example uses
+  PB0 and PB1 for its two outputs instead. The test watches both pins and
+  checks that the error pin PB2 stays low.
