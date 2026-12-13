@@ -141,7 +141,7 @@ async function send(frame) {
 }
 
 // what a request needs, for the messages
-const NEEDS = { R: 1, F: 1, E: 1, I: 1, e: 2, A: 2, W: 3, C: 3, B: 4, L: 4, G: 4, T: 4 };
+const NEEDS = { R: 1, F: 1, E: 1, I: 1, s: 1, S: 2, e: 2, A: 2, W: 3, C: 3, B: 4, L: 4, G: 4, T: 4 };
 
 // why the part said no
 function refusal(op, status) {
@@ -154,6 +154,7 @@ function refusal(op, status) {
       : `levels 3 and 4 are closed. Reset the part through its reset pin (a button, or "reset" here), then go on within ${L.window} s`;
   }
   if (status === 3) return 'that is outside what this request may touch';
+  if (status === 4 && (op === 's' || op === 'S')) return 'settings busy, retry after the current transaction';
   if (status === 4) return 'the slot holds a module, or its module still runs: "del" it first';
   return 'the part does not know this request';
 }
@@ -171,7 +172,7 @@ async function request(op, n, a, d = []) {
   frame[0] = 0x70; frame[1] = op.charCodeAt(0); frame[2] = n; frame.writeUInt16LE(a & 0xffff, 3);
   Buffer.from(d).copy(frame, 5);
   frame[11] = frame.subarray(0, 11).reduce((x, value) => x ^ value, 0);
-  const length = 'RFE'.includes(op) ? n : op === 'I' ? 3 : op === 'C' ? 2 : op === 'T' ? 1 : 0;
+  const length = 'RFEs'.includes(op) ? n : op === 'I' ? 3 : op === 'C' ? 2 : op === 'T' ? 1 : 0;
 
   for (let attempt = 0; attempt < 3; attempt++) {
     line.take();
@@ -288,17 +289,18 @@ function value(text) {
 
 function settings() {
   // setting <name> <help>, in the order of their bytes; "settings <EEPROM address>" comes first
-  const base = notes.find((n) => n[0] === 'settings');
+  const base = notes.find((n) => n[0] === 'settings' || n[0] === 'settings2');
   if (!base) return null;
   const list = notes.filter((n) => n[0] === 'setting').map((n, i) => ({ name: n[1], help: n[2] ?? '', index: i }));
   const defaults = symbol('settings_defaults');
   const builtIn = defaults ? flashAt(defaults.value, list.length) : Buffer.alloc(list.length);
   for (const s of list) s.default = builtIn[s.index];
-  return { at: value(base[1]), list };
+  return { at: value(base[1]), list, recoverable: base[0] === 'settings2' };
 }
 
 const SETTINGS_MARK = 0x5e;
 async function settingsNow(all) {
+  if (all.recoverable) return request('s', all.list.length, 0);
   const stored = await read('E', all.at, all.list.length + 1);
   const valid = stored[all.list.length] === ((SETTINGS_MARK ^ all.list.length) & 0xff);
   return all.list.map((s) => (valid ? stored[s.index] : s.default));
@@ -481,10 +483,13 @@ async function command(text) {
     const s = all?.list.find((x) => x.name === words[1]);
     const v = Number(words[2]);
     if (!s || !Number.isInteger(v) || v < 0 || v > 255) { say('?'); return; }
-    const now = await settingsNow(all);
-    now[s.index] = v;
-    // all of them and the mark behind them: from now on EEPROM says what the settings are
-    await write('e', all.at, Buffer.from([...now, (SETTINGS_MARK ^ all.list.length) & 0xff]));
+    if (all.recoverable) {
+      await request('S', 1, s.index, [v]);
+    } else {
+      const now = await settingsNow(all);
+      now[s.index] = v;
+      await write('e', all.at, Buffer.from([...now, (SETTINGS_MARK ^ all.list.length) & 0xff]));
+    }
     await request('A', 0xff, 0); // and the sketch takes them over
     say('ok');
   } else if (c === 'actions') {

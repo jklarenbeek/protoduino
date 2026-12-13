@@ -96,13 +96,19 @@ for driver in nfa backtrack dfa; do
   esac
   for forward in 0 1; do
     for inbox in 0 1; do
+      for framing in lf crlf; do
+        record=(-DREGEX_PIPE_CONF_SIZE=4)
+        if [[ $framing == crlf ]]; then
+            record=(-DREGEX_PIPE_CONF_SIZE=2 -DREGEX_PIPE_CONF_CRLF=1 -DREGEX_PIPE_CONF_MAX_BYTES=9)
+        fi
         "$cc" "${flags[@]}" -Wno-comment -Wno-implicit-fallthrough \
             "${opts[@]}" -DREGEX_CONF_COMPILE=0 \
-            -DREGEX_PIPE_CONF_BUDGET=1 -DREGEX_PIPE_CONF_SIZE=4 \
+            -DREGEX_PIPE_CONF_BUDGET=1 "${record[@]}" \
             -DREGEX_PIPE_CONF_FORWARD=$forward -DPROCESS_CONF_EVENT_INBOX=$inbox \
             -DIPC_CONF_FAST_BYTE=$inbox tools/tests/regex_pipe.c "${engine[@]}" \
             src/sys/{ipc,process}.c -o "$tmp/pipe"
         "$tmp/pipe"
+      done
     done
   done
 done
@@ -125,7 +131,7 @@ target() {
             fi ;;
         rp*)
             bash tools/build_rp2.sh "$chip" "$dir/$name.ino" -DREGEX_CONF_ENABLED=1 "$@"
-            if [[ "$chip" == rp2350 && "$name" != 27-regex-dfa ]]; then run=0; fi ;;
+            if [[ "$chip" == rp2350 && "$name" != 27-regex-dfa && " $* " != *" -DREGEX_PIPE_CONF_CRLF=1 "* ]]; then run=0; fi ;;
     esac
     if (( ! run )); then return; fi
     if [[ "$name" == 27-regex* ]]; then
@@ -137,6 +143,11 @@ target() {
     elif [[ " $* " == *" -DREGEX_PIPE_CONF_FORWARD=1 "* ]]; then
         args+=(--uart0-in $'T=-42°C\nT=bad\nT=0°C\n')
         printf 'T=-42°C\nT=0°C\n' > "$tmp/want"
+    elif [[ " $* " == *" -DREGEX_PIPE_CONF_CRLF=1 "* ]]; then
+        printf 'T=-42°C\r\nT=0°C\nT=11°C\r\nT=8°C\nT=123456789012°C\r\nT=5°C\r\n' > "$tmp/input"
+        printf '1111!1' > "$tmp/want"
+        args+=(--uart0-in-file "$tmp/input" --uart0-baud 115200)
+        duration=175
     else
         # A poll lost to an ISR during dispatch stalls the reader until
         # the next tick. A 64-byte RX ring cannot hold that much traffic.
@@ -193,6 +204,7 @@ for suite in "$@"; do
             far_flash "$filter/temperature_dfa.h" -DREGEX_CONF_DFA=1
             for chip in atmega328p atmega2560; do
                 standalone "$chip"
+                target "$chip" "$filter" -DIPC_CONF_FAST_BYTE=1 -DREGEX_PIPE_CONF_CRLF=1 -DREGEX_PIPE_CONF_MAX_BYTES=16
                 target "$chip" "$filter" -DIPC_CONF_FAST_BYTE=1
                 target "$chip" "$filter" -DIPC_CONF_FAST_BYTE=1 -DREGEX_CONF_DFA=1 \
                     -DREGEX_CONF_DFA_SPARSE=0 -DREGEX_PIPE_CONF_BUDGET=16
@@ -202,6 +214,7 @@ for suite in "$@"; do
         rp2)
             for chip in rp2040 rp2350; do
                 standalone "$chip"
+                target "$chip" "$filter" -DIPC_CONF_FAST_BYTE=1 -DREGEX_PIPE_CONF_CRLF=1 -DREGEX_PIPE_CONF_MAX_BYTES=16
                 target "$chip" "$sketch" "${rich[@]}"
                 target "$chip" "$backtrack" -DREGEX_CONF_BACKTRACK=1
                 target "$chip" "$filter" -DIPC_CONF_FAST_BYTE=1 -DPROCESS_CONF_CORES=2

@@ -75,7 +75,14 @@ int main(void)
     assert(process_connect_pipe(&other.base, &out2));
     for (unsigned i = 0; i < 3; ++i) process_run(); /* dispatch the three INITs */
 
+#if REGEX_PIPE_CONF_CRLF
+    /* A nine-byte payload fits even with CRLF. A lone CR counts as
+     * payload, including the first CR of CRCRLF. */
+    const char input[] = "T=1234°C\r\nT=0°C\n\r\nT=5°C\r\r\nT=0°C\rX\n"
+                         "T=12345°C\r\nT=1234°C\rX\n\xf0\x9f\r\nT=-42°C\r\n";
+#else
     const char input[] = "T=-42°C\nno\n\nT=0°C\n\xff" "bad\nT=12345678°C\nT=5°C\n";
+#endif
 #if REGEX_PIPE_CONF_FORWARD
 #if REGEX_CONF_BACKTRACK && PROCESS_CONF_EVENT_INBOX
     filter.record = regex_record_buffer(&m);
@@ -85,7 +92,13 @@ int main(void)
     filter.record = record;
     filter.capacity = sizeof(record);
 #endif
+#if REGEX_PIPE_CONF_CRLF
+    const char want[] = "T=1234°C\r\nT=0°C\nT=-42°C\r\n";
+#else
     const char want[] = "T=-42°C\nT=0°C\nT=5°C\n";
+#endif
+#elif REGEX_PIPE_CONF_CRLF
+    const char want[] = "11000!!!1";
 #else
     const char want[] = "1001!11";
 #endif
@@ -95,7 +108,11 @@ int main(void)
     /* Overflow the retained record, resynchronize, then compare UTF-8
      * captures as they wrap a three-byte pipe one byte at a time. */
     const char second[] = "12345678901234567\n温度:温度\n温度:湿度\n😀:😀\n";
+#if REGEX_PIPE_CONF_MAX_BYTES == 9
+    const char expected[] = "!!!1";
+#else
     const char expected[] = "!101";
+#endif
 #else
     const char second[] = "X\n";
     const char expected[] = "0";
@@ -125,7 +142,7 @@ int main(void)
     assert(visits > 100 && sent == sizeof(input) - 1);
     assert(got == sizeof(want) - 1 && !memcmp(result, want, got));
 #if REGEX_PIPE_CONF_FORWARD
-    assert(filter.dropped == 2);
+    assert(filter.dropped == (REGEX_PIPE_CONF_CRLF ? 3 : 2));
 #endif
     assert(other_sent == sizeof(second) - 1 && other_got == sizeof(expected) - 1);
     for (unsigned i = 0; i < 50; ++i) process_run();

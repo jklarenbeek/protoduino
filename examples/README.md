@@ -63,6 +63,7 @@ sketch decides what is connected to what.
 | [`36-button`](4-modules/36-button) | Connect a push button to ground on D2 or GP2. The LED follows [debounced presses and releases](../docs/buttons.md) while other processes run. |
 | [`37-i2c`](4-modules/37-i2c) | Write and read a simulated [I²C register device](../docs/i2c.md) with two queued requests. UART0 prints `24°C` at 9600 baud. No wiring required. |
 | [`38-spi`](4-modules/38-spi) | Share a [software SPI bus](../docs/spi.md) between two devices. UART0 prints `SPI ✓` at 9600 baud. Use the built-in loopback or connect MOSI to MISO with `SPI_EXAMPLE_GPIO=1`. |
+| [`39-records`](4-modules/39-records) | Count [UTF-8 record](../docs/records.md) bytes in place. Send LF or CRLF lines to UART0 at 9600 baud. Get a count from `0` to `8`, `!` for malformed input or `+` for overflow. |
 
 ## 5 Systems
 
@@ -75,6 +76,7 @@ while the system runs.
 | `41-shell-tiny85` | ATtiny85 | The same shell in 8 KB, on a serial line made of two pins. |
 | `42-shell-loader` | ATmega328P, ATmega2560 | Flash slots: `get` receives a module that was not part of the sketch, `del` removes it. Needs a bootloader that programs pages for the running system. |
 | `43-monitor` | ATmega328P, ATmega2560 | A finished system: modules chosen and connected by the sketch, and a shell that can only look. |
+| [`44-settings`](5-systems/44-settings) | ATmega328P, ATmega2560 | Change the LED pattern with `tools/port.mjs` at 9600 baud. [Recoverable settings](../docs/settings.md) keep a complete pattern across interrupted saves. |
 
 `docs/loader.md` is the manual for this track: modules, the shell, flash slots,
 the bootloader and the tools.

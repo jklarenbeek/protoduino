@@ -55,6 +55,8 @@ Process types you connect instead of write, a command line for a running system,
 ### 6. [Unicode & UTF-8 Support](./docs/unicode.md)
 Professional text handling ported from Plan 9, suitable for internationalized displays. UTF-8 everywhere, flash-resident classification tables, verified on-target under protosim.
 - **Implementation**: [`src/lib/text/utf8.h`](./src/lib/text/utf8.h), [`src/lib/text/rune16.h`](./src/lib/text/rune16.h), [`src/lib/text/rune32.h`](./src/lib/text/rune32.h)
+- [Read bounded UTF-8 records](./docs/records.md) from spans or IPC pipes. Validate LF and CRLF lines in place, or supply a buffer to keep their bytes.
+- [Recover AVR settings](./docs/settings.md) after an interrupted EEPROM update. Opt into two copies and write one byte per scheduler turn.
 - [UTF-8 regular expressions](./docs/regex.md) support streaming Thompson matching, [generated DFAs](./docs/regex.md#fixed-records-with-a-generated-dfa) for fixed record formats and bounded backtracking with numbered backreferences.
 
 ---

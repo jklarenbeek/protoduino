@@ -3,7 +3,7 @@
 
 #include <sys/process.h>
 #include <lib/text/regex/regex.h>
-#include <string.h>
+#include <lib/text/records.h>
 
 #if !REGEX_CONF_ENABLED || !REGEX_CONF_STREAM || !PROCESS_CONF_PIPELINES
 #error "mod/regex needs regex, streaming and process pipelines enabled"
@@ -20,6 +20,12 @@
 #ifndef REGEX_PIPE_CONF_DELIMITER
 #define REGEX_PIPE_CONF_DELIMITER '\n'
 #endif
+#ifndef REGEX_PIPE_CONF_CRLF
+#define REGEX_PIPE_CONF_CRLF 0
+#endif
+#ifndef REGEX_PIPE_CONF_MAX_BYTES
+#define REGEX_PIPE_CONF_MAX_BYTES 0
+#endif
 #ifndef REGEX_PIPE_CONF_FORWARD
 #define REGEX_PIPE_CONF_FORWARD 0
 #endif
@@ -32,6 +38,12 @@
 #if REGEX_PIPE_CONF_DELIMITER < 0 || REGEX_PIPE_CONF_DELIMITER > 127
 #error "regex pipe: delimiter must be ASCII"
 #endif
+#if REGEX_PIPE_CONF_CRLF && REGEX_PIPE_CONF_DELIMITER != '\n'
+#error "regex pipe: CRLF requires an LF delimiter"
+#endif
+#if REGEX_PIPE_CONF_MAX_BYTES < 0 || REGEX_PIPE_CONF_MAX_BYTES > 65535
+#error "regex pipe: invalid record limit"
+#endif
 
 PROCESS_DEFINE(regex, "regex", 3,
     ipc_pipe_t in;
@@ -39,6 +51,14 @@ PROCESS_DEFINE(regex, "regex", 3,
     regex_t *matcher;
     uint8_t last_result, error, reply;
     bool posted;
+#if REGEX_PIPE_CONF_CRLF
+    uint8_t cr;
+#endif
+#if REGEX_PIPE_CONF_MAX_BYTES > 255
+    uint16_t bytes;
+#elif REGEX_PIPE_CONF_MAX_BYTES
+    uint8_t bytes;
+#endif
 #if REGEX_PIPE_CONF_FORWARD
     uint8_t *record;
     size_t capacity, length, sent;
@@ -53,6 +73,11 @@ static bool regex_pipe_step(process_regex_t *self)
     uint16_t budget = REGEX_PIPE_CONF_BUDGET;
     ipc_pipe_t *in = self->base.pipein;
     ipc_pipe_t *out = self->base.has_pipeout ? self->base.pipeout : NULL;
+#if REGEX_PIPE_CONF_CRLF
+    uint8_t *cr = &self->cr;
+#else
+    uint8_t *cr = NULL;
+#endif
     while (budget) {
         if (self->reply) {
 #if REGEX_PIPE_CONF_FORWARD
@@ -68,14 +93,22 @@ static bool regex_pipe_step(process_regex_t *self)
 #endif
             uint8_t byte = self->reply;
 #if REGEX_PIPE_CONF_FORWARD
-            if (self->record) byte = REGEX_PIPE_CONF_DELIMITER;
+            /* In forwarding mode reply counts pending delimiter bytes. */
+            if (self->record)
+                byte = REGEX_PIPE_CONF_CRLF && self->reply == 2 ? '\r' : REGEX_PIPE_CONF_DELIMITER;
 #endif
             if (out && !ipc_pipe_write(out, &byte, 1)) return false;
+            --budget;
+#if REGEX_PIPE_CONF_FORWARD && REGEX_PIPE_CONF_CRLF
+            if (self->reply == 2) {
+                self->reply = 1;
+                continue;
+            }
+#endif
             self->reply = 0;
 #if REGEX_PIPE_CONF_FORWARD
             self->sent = self->length = 0;
 #endif
-            --budget;
             continue;
         }
 
@@ -85,15 +118,31 @@ static bool regex_pipe_step(process_regex_t *self)
         /* Bound the delimiter scan even for a long ring. */
         if (n > budget) n = budget;
         if (n > 32) n = 32;
-        const uint8_t *sep = (const uint8_t *)memchr(data, REGEX_PIPE_CONF_DELIMITER, n);
-        if (sep) n = (size_t)(sep - data);
-        if (n) {
+        text_record_part_t part = text_record_peek(data, n, REGEX_PIPE_CONF_DELIMITER, cr);
+        if (part.kind == TEXT_RECORD_HOLD_CR) {
+            ipc_pipe_discard(in, text_record_advance(part, 1, cr));
+            --budget;
+            continue;
+        }
+        if (part.kind != TEXT_RECORD_END) {
+            data = part.data;
+            n = part.length;
+#if REGEX_PIPE_CONF_MAX_BYTES
+            if (!self->error) {
+                size_t room = REGEX_PIPE_CONF_MAX_BYTES - self->bytes;
+                if (!room) self->error = REGEX_LIMIT;
+                else if (n > room) n = room;
+            }
+#endif
             size_t used = n;
             if (self->error) {
                 budget -= n; /* resynchronize at the next delimiter */
             } else {
                 regex_status_t s = regex_feed(self->matcher, data, n, &used, &budget);
                 if (s != REGEX_NEED_INPUT && s != REGEX_YIELD) self->error = s;
+#if REGEX_PIPE_CONF_MAX_BYTES
+                self->bytes += used;
+#endif
 #if REGEX_PIPE_CONF_FORWARD
                 if (self->record) {
                     if (used > self->capacity - self->length)
@@ -108,7 +157,7 @@ static bool regex_pipe_step(process_regex_t *self)
                 }
 #endif
             }
-            ipc_pipe_discard(in, used);
+            ipc_pipe_discard(in, text_record_advance(part, used, cr));
             continue;
         }
 
@@ -122,12 +171,18 @@ static bool regex_pipe_step(process_regex_t *self)
             if (s == REGEX_YIELD) return true;
             self->last_result = s;
         }
-        ipc_pipe_discard(in, 1);
+#if REGEX_PIPE_CONF_FORWARD
+        uint8_t ending = cr && *cr ? 2 : 1;
+#endif
+        ipc_pipe_discard(in, text_record_advance(part, 1, cr));
+#if REGEX_PIPE_CONF_MAX_BYTES
+        self->bytes = 0;
+#endif
         regex_reset(self->matcher);
 #if REGEX_PIPE_CONF_FORWARD
         if (self->record) {
             if (self->last_result == REGEX_MATCH) {
-                self->reply = 1;
+                self->reply = ending;
             } else {
                 if (self->last_result != REGEX_NO_MATCH) ++self->dropped;
                 self->length = 0;

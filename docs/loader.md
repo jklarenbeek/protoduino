@@ -511,6 +511,12 @@ the `.elf` file, in a section that is not loaded, and cost the part nothing;
 so do the views a sketch defines with `PORT_VIEW`, such as `resets` of the
 keeper and `temperature` of the sentinel.
 
+For [recoverable writes](settings.md), define `SETTINGS_CONF_RECOVERABLE`
+as 1 before including `sys/settings.h`. Reserve two EEPROM slots and
+include `mod/port.h` after the settings. The same `set` command now
+waits for the firmware to finish the new copy. The default retains
+the original layout with a single trailing mark.
+
 ### Three appliances
 
 | Sketch | What it is | Pins beside the serial line |

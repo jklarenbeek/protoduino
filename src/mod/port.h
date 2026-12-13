@@ -58,6 +58,8 @@
  *   'I'          answer: open (1/0), reset cause, extended fuse      level 1
  *   'R' 'F' 'E'  answer with n bytes of memory, flash or EEPROM at a level 1
  *   'e'          write the n bytes d0.. (at most six) to EEPROM at a  level 2*
+ *   's'          read n effective settings from index a (two slots)   level 1
+ *   'S'          commit one setting d0 at index a (two slots)         level 2
  *   'A'          run action n; 0xFF runs settings_apply()             level 2
  *   'W'          write the n bytes d0.. to memory at a                level 3
  *   'C'          call the function at word address a with the three
@@ -69,7 +71,7 @@
  *                1 check it and enter it into the table and start it,
  *                2 start it; answer with the result code              level 4
  *
- *   * at level 2 only within the settings
+ *   * at level 2 only within legacy settings. Two-slot writes use 'S'.
  *
  * The check byte makes the twelve bytes add up to zero under exclusive or.
  * The port looks at the last twelve bytes it received, whatever came
@@ -173,6 +175,12 @@ extern "C" {
 #define PORT_CHECK 0xA5
 #define PORT_ABI   2
 
+#if defined(__SETTINGS_H__) && SETTINGS_CONF_RECOVERABLE
+#define PORT_SETTINGS_JOURNAL 1
+#else
+#define PORT_SETTINGS_JOURNAL 0
+#endif
+
 /* the status byte of an answer */
 #define PORT_OK      0  /* done                                      */
 #define PORT_LEVEL   1  /* this port was built for a lower level      */
@@ -259,6 +267,9 @@ PROCESS_DEFINE(port, "port", 2,
   uint8_t  check;                       /* check byte of the answer so far */
   uint8_t  byte;
   uint8_t  cause;                       /* why the part was reset          */
+#if PORT_SETTINGS_JOURNAL && PORT_CONF_LEVEL >= PORT_LEVEL_SETTINGS
+  settings_writer_t writer;
+#endif
 #if PORT_CONF_LEVEL >= PORT_LEVEL_WORK && PORT_CONF_GUARD == PORT_GUARD_RESET
   uint16_t open;                        /* ticks the door stays open       */
 #endif
@@ -499,10 +510,42 @@ static void port_do(process_port_t *s)
     return;
   }
 
+#if PORT_SETTINGS_JOURNAL
+  if (op == 's')
+  {
+    if (a >= SETTINGS_COUNT || n > SETTINGS_COUNT - a)
+      s->status = PORT_RANGE;
+    else if (settings_owner || !settings_storage_ready())
+      s->status = PORT_BUSY;
+    else
+    {
+      /* Pin this snapshot until the final response byte has drained. */
+      settings_owner = s;
+      uint16_t slot = settings_active();
+      if (slot == SETTINGS_NO_SLOT)
+        port_answer(s, 'F', (uint16_t)settings_defaults + a, n);
+      else
+        port_answer(s, 'E', slot + 2 + a, n);
+    }
+    return;
+  }
+  if (op == 'S')
+  {
+#if PORT_CONF_LEVEL >= PORT_LEVEL_SETTINGS
+    if (n != 1 || a >= SETTINGS_COUNT)
+      s->status = PORT_RANGE;
+    else if (!settings_change(&s->writer, (uint8_t)a, s->frame[5]))
+      s->status = PORT_BUSY;
+#else
+    s->status = PORT_LEVEL;
+#endif
+    return;
+  }
+#endif
 #if PORT_CONF_LEVEL >= PORT_LEVEL_SETTINGS
   if (op == 'e' && n <= 6)
   {
-#if defined(__SETTINGS_H__)
+#if defined(__SETTINGS_H__) && !PORT_SETTINGS_JOURNAL
     if (a >= SETTINGS_CONF_AT && a + n <= SETTINGS_CONF_AT + SETTINGS_COUNT + 1)
     {
       eeprom_update_block(&s->frame[5], (void *)a, n);
@@ -709,6 +752,17 @@ PROCESS_THREAD(port, ev, data)
     if (!port_take(self))
       continue;
 
+#if PORT_SETTINGS_JOURNAL && PORT_CONF_LEVEL >= PORT_LEVEL_SETTINGS
+    /* Acknowledge S only after the commit byte is durable. Long watchdog
+     * intervals need an explicit continuation between byte writes. */
+    if (self->frame[1] == 'S' && self->status == PORT_OK)
+      while (!settings_step(&self->writer))
+      {
+        process_poll(pt_process);
+        PROCESS_WAIT_EVENT();
+      }
+#endif
+
     /* A byte either fits or stays in self until the next turn. Advance
      * the payload and checksum only after the previous byte was sent. */
     self->byte = self->status;
@@ -720,10 +774,19 @@ PROCESS_THREAD(port, ev, data)
       self->byte = port_give(self);
     }
     PROCESS_WAIT_UNTIL(port_send(pt_process, &self->check));
+#if PORT_SETTINGS_JOURNAL
+    if (settings_owner == self) settings_owner = NULL;
+#endif
   }
 
   PT_FINALLY(&pt_process->pt)
 
+#if PORT_SETTINGS_JOURNAL
+  if (settings_owner == self) settings_owner = NULL;
+#if PORT_CONF_LEVEL >= PORT_LEVEL_SETTINGS
+  settings_cancel(&self->writer);
+#endif
+#endif
   PROCESS_END();
 }
 

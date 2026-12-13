@@ -302,6 +302,13 @@ Malformed records are drained to the next delimiter.
 - `REGEX_PIPE_CONF_DELIMITER` accepts one ASCII byte. `REGEX_PIPE_CONF_SIZE`
   sets the module's own ring size, default 16. A connected serial source
   supplies its RX ring instead.
+- `REGEX_PIPE_CONF_CRLF=1` accepts both LF and CRLF with the LF delimiter.
+  A lone CR counts as payload. Forwarding preserves the original line ending.
+  The default is off, so CR remains an ordinary byte.
+- `REGEX_PIPE_CONF_MAX_BYTES` limits the UTF-8 payload to 1–65,535 bytes,
+  excluding the delimiter. Zero, the default, adds no pipe limit. Engine
+  and forwarding limits still apply. For validation without matching, use
+  the [standalone reader](records.md).
 - `REGEX_PIPE_CONF_FORWARD=1` allows a caller-supplied `filter.record` and
   `filter.capacity`. Forwarding a match after a decision at EOF requires
   retaining the original bytes. Accepted records replay verbatim with the

@@ -4,11 +4,14 @@
 
 Work alongside the [optimization campaign](optimization-campaign.md).
 The [button and encoder checks](#02-evidence-13-december-2026),
-[shared I²C checks](#03-evidence-13-december-2026) and
-[SPI checks](#03b-evidence-13-december-2026) passed in simulation.
-Protosim **08g** verified RP2350 sleep acceleration on Linux and Windows
-under Wine. Return to Protosim **06** next. Keep I²C and SPI board
-verification in **03a** and **03c** respectively.
+[shared I²C checks](#03-evidence-13-december-2026),
+[SPI checks](#03b-evidence-13-december-2026),
+[record checks](#04-evidence-13-december-2026) and
+[settings checks](#05-evidence-13-december-2026) passed in simulation.
+Protosim **07** verified CLI and MCP diagnostics. Protosim **10**
+verified the packaged servers. Take **07** here next for fixed-point control.
+Keep I²C and SPI board verification in
+**03a** and **03c** respectively.
 The [generated UTF-8 matcher](optimization-campaign.md#generated-dfa-and-interrupt-polls)
 passed optimization order **08** in simulation.
 
@@ -28,8 +31,8 @@ repeatable test with each feature.
 | 03a | 03 | Hardware open | Implement a physical controller driver. Check START, repeated START, final NACK, STOP and recovery on a board. Repeat the contention, cancellation and timeout tests with real peripherals. |
 | 03b | Optimization 05–06 | Verified in simulation | [Share an SPI bus](spi.md) independently of I²C. Check full-duplex bytes, chip-select lifetime, settings changes between clients and cancellation during a delayed transfer. |
 | 03c | 03b | Hardware open | Repeat SPI loopback on a board. Capture SCK, MOSI, MISO and both selects. Check modes, rate limits, cancellation mid-byte and the next client's first byte with real peripherals. Measure hardware controller drivers separately. |
-| 04 | Optimization 01, 03–06 | Ready | Extract bounded record parsing from the UTF-8 regex pipe. Test CRLF, four-byte characters split across a ring, oversized input and recovery. Keep binary framing and CRC optional. |
-| 05 | Protosim 05 | Ready | Extend `sys/settings.h` with optional recoverable writes. Interrupt each write step. On reboot accept only the complete old or new record. Preserve the existing EEPROM format by default. |
+| 04 | Optimization 01, 03–06 | Verified in simulation | Extract [bounded record parsing](records.md) from the UTF-8 regex pipe. Test CRLF, four-byte characters split across a ring, oversized input and recovery. Keep binary framing and CRC optional. |
+| 05 | Protosim 05 | Verified in simulation | Extend `sys/settings.h` with optional [recoverable writes](settings.md). Interrupt each write step. On reboot accept only the complete old or new record. Preserve the existing EEPROM format by default. |
 | 06 | 03 | Open | Read an environmental sensor without holding the bus during conversion. Check calibration and recovery after a missing response. |
 | 07 | 01 | Ready | Add fixed-point control beside `smooth`, `limit` and `curve`. Check saturation, integral windup and variable sample intervals against reference traces. |
 | 08 | 03 | Open | Drive a small display in bounded transfers. Compare page output and required RAM with a full framebuffer and exercise a delayed display. |
@@ -303,3 +306,127 @@ and the Windows executable under an isolated Wine 11.23 prefix matched
 on all 12 UART transcripts for queued timing, loopback and GPIO, including
 the four sets of GPIO transition timestamps. The 35 scheduler lifecycle
 and 25 I²C checks passed again.
+
+## 04 evidence, 13 December 2026
+
+At `3df9dc0`, [34-regex](../examples/4-modules/34-regex/34-regex.ino)
+returned `0101` for four valid temperature readings alternating CRLF and
+LF at 115200 baud. The anchored pattern saw the CR as payload. The
+default still gives `0101`. With `REGEX_PIPE_CONF_CRLF=1` and
+`REGEX_PIPE_CONF_MAX_BYTES=16`, all four targets returned `1111`, then
+`!1` for an oversized reading followed by a valid one.
+
+The [record reader](records.md) and regex pipe share the boundary scan.
+The matcher still validates its own input. No payload buffer, binary
+framing or CRC is required. The table shows flash and static RAM in bytes
+for one-core Thompson builds with `IPC_CONF_FAST_BYTE=1`. Default RAM
+stayed constant. Default flash changed by 0 bytes on AVR, +24 on RP2040
+and −8 on RP2350.
+
+| Target | Original | New default | CRLF and 16-byte limit |
+|---|---:|---:|---:|
+| ATmega328P | 6718 / 532 | 6718 / 532 | 6838 / 534 |
+| ATmega2560 | 7588 / 536 | 7588 / 536 | 7708 / 538 |
+| RP2040 | 13368 / 2196 | 13392 / 2196 | 13488 / 2200 |
+| RP2350 | 12476 / 1832 | 12468 / 1832 | 12556 / 1836 |
+
+The [scheduler test](../tools/tests/records_bench.ino) ran 64 broadcasts
+at 1 ms intervals. One process drained four bytes per turn and another
+received all 64 events. The enabled build validated 32 copies of
+`ab🌍\r\n`, each split inside the four-byte character. Each pair below
+shows **drain only / validate in place**. Timing covers `process_run()`
+including both processes. Resolution was 4 µs on AVR and 1 µs on RP2.
+
+| Target | Longest turn µs | Total µs | Flash B | Static RAM B |
+|---|---:|---:|---:|---:|
+| ATmega328P | 36 / 52 | 1896 / 3212 | 3062 / 3524 | 197 / 203 |
+| ATmega2560 | 36 / 56 | 1960 / 3268 | 3216 / 3678 | 197 / 203 |
+| RP2040 | 4 / 7 | 256 / 389 | 10256 / 10792 | 1724 / 1732 |
+| RP2350 | 3 / 4 | 192 / 256 | 9620 / 10068 | 1360 / 1368 |
+
+Keeping only the lead byte and remaining continuation count reduced
+reader state from 11 to 6 bytes on AVR and from 16 to 8 bytes on RP2.
+Compared with the first build using a full scalar decoder, the longest
+observed turn fell by 12 µs on each AVR, rose by 1 µs on RP2040 and
+stayed at 4 µs on RP2350. The [ATtiny probe](../tools/tests/records_tiny.c)
+received one byte per call and recovered from an oversized line before
+accepting `🌍`. The complete 8 MHz probe used 21 static RAM bytes and
+476 flash bytes on ATtiny25 or 480 on ATtiny45 and ATtiny85.
+
+The [host tests](../tools/tests/records.c) compared all 65,536 initial
+byte pairs and all later continuation values with the existing decoder.
+They covered C99, C++11, zero limits, embedded NUL, reset during a partial
+character, truncated and malformed UTF-8, and every start offset and
+budget from 1 through the ring size for rings of 2–11 bytes. The
+[regex pipe test](../tools/tests/regex_pipe.c) passed 24 configurations
+across three engines, both inbox and forwarding settings and two line
+modes. One usable input byte and one operation per turn forced retries.
+A paused reader and a slow output preserved accepted lines byte for byte.
+
+An independent replay with Python's strict UTF-8 decoder and seed 1706
+agreed on 30,000 records, including 5,708 valid lines, 11,084 malformed
+lines and 13,208 limit errors. Extra host checks with undefined behavior
+and bounds traps covered NUL and semicolon delimiters and payload limits
+of 255, 256 and 65,535 bytes. The compiler rejected a non-LF delimiter
+with CRLF enabled and limits outside the supported range.
+
+Run `bash tools/test_records.sh host avr rp2` and
+`bash tools/test_regex.sh avr rp2` with `PROTOSIM` set to the simulator.
+The builds used avr-gcc 15.3, Arm GNU 14.2 and Pico SDK 2.2.0. Linux
+and the Windows executable under an isolated Wine prefix agreed on all
+eight UART captures for the enabled timing test and
+[39-records](../examples/4-modules/39-records/39-records.ino). The sketch
+returned `04358+!2` at 9600 baud on every target. All 35 scheduler
+lifecycle checks passed again. These measurements cover simulation.
+
+## 05 evidence, 13 December 2026
+
+The original AVR layout accepts a record as soon as the trailing mark
+matches. On an erased simulated ATmega328P, stopping a first high-to-low
+update after the mark and one payload byte left `ff ff 3c 5d`. The reader
+returned `ff ff 3c` in place of the defaults or complete new record.
+The [optional writer](settings.md) preserves the previous slot while
+programming one byte per step. Existing sketches keep the original layout.
+
+Run `bash tools/test_settings.sh host avr` with `PROTOSIM` set to the
+simulator. The [C99 and C++11 model](../tools/tests/settings.c) substituted
+all 256 values for each byte in flight, delayed readiness, cancelled
+at every step and rejected a second writer. It checked one-bit damage in
+each slot field, neighbors, 260 consecutive single-field updates and
+generation wrap. The host test also passed with undefined behavior and
+bounds traps. A three-setting layout fits at 1012 on the ATmega328P.
+The compiler rejected 1013, a negative address and a wrapping address.
+
+The [reset fixture](../tools/tests/settings_reset.c) stopped before
+the first step and after each of seven steps. A simulated brown-out at
+2 ms rebooted the reader after zero, one or two prior commits. All 24
+cases per host recovered defaults or the previous complete record up to
+the final commit, then the new record. Linux and the Windows executable
+under isolated Wine agreed on the breakpoint values and run results.
+
+The [timing sketch](../tools/tests/settings_bench.ino) saves three
+values every 64 ms and reads them back together. The observer saw
+all 192 broadcasts at 1 ms spacing. Each column compares the original
+layout with recovery enabled. Both hosts returned identical UART bytes.
+
+| Target at 16 MHz | Flash B | Static RAM B | Total dispatch µs | Longest turn µs |
+|---|---:|---:|---:|---:|
+| ATmega328P | 2836 → 3472 | 173 → 187 | 4896 → 5628 | 36 → 108 |
+| ATmega2560 | 2990 → 3624 | 173 → 187 | 5064 → 5652 | 40 → 108 |
+
+The writer occupies 12 bytes and the shared reservation two. Selecting
+one snapshot for all three fields reduced the enabled maximum from
+240 and 248 µs respectively to 108 µs. The timer resolves 4 µs. The
+simulator makes EEPROM ready immediately. The host model checks progress
+while busy. Physical write times, endurance and power loss need a board.
+
+The [LED sketch](../examples/5-systems/44-settings/44-settings.ino) passed
+port level, range and power-cycle checks with avr-gcc 15.3. On ATmega328P
+its level 2 build went from 4604 to 5220 bytes of flash and 464 to 478
+bytes of RAM. Level 1 refused writes. Level 2 refused raw writes with
+recovery enabled. All 33 existing systems checks passed. Across the nine
+default ATtiny25/45/85 appliance builds, static RAM was unchanged and
+flash stayed equal or fell by 2 to 22 bytes. With recovery enabled,
+the ATtiny85 keeper, sentinel and regulator each retained a changed
+setting over the two-pin port after a power cycle. Their flash and
+static RAM costs were 5844/306, 4970/298 and 5536/304 bytes respectively.

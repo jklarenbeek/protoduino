@@ -106,6 +106,10 @@
   X(low,     43, "tenths of a volt: at or below, the supply is low") \
   X(well,    45, "tenths of a volt: at or above, it is well again") \
   X(period,  16, "ticks between two looks at the supply")
+/* The counters occupy bytes 16..18. Two settings slots need 18 bytes. */
+#if SETTINGS_CONF_RECOVERABLE && !defined(SETTINGS_CONF_AT)
+#define SETTINGS_CONF_AT 32
+#endif
 #include <sys/settings.h>
 
 #if KEEPER_CONF_PORT
