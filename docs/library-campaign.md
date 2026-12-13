@@ -13,7 +13,7 @@ verified the packaged servers. [Shared messages and direct routes](#11-and-11a-e
 passed **11** and **11a** in simulation. [Fixed-point PI control](#07-evidence-13-december-2026)
 passed **07** on seven simulated targets. The [shell campaign](shell-campaign.md) passed SH01–SH10. [Orders 06 and 08](#06-and-08-shared-device-checks) passed with simulated
 devices. [Orders 09 and 10](#09-and-10-streamed-input) passed on four simulated targets.
-Take **11b** next.
+[Order 11b](#11b-topic-delivery) passed in simulation. The remaining library gates concern physical buses.
 Keep I²C and SPI board verification in
 **03a** and **03c** respectively.
 The [generated UTF-8 matcher](optimization-campaign.md#generated-dfa-and-interrupt-polls)
@@ -44,7 +44,7 @@ repeatable test with each feature.
 | 10 | 04 | Verified in simulation | Start with one selectable serial protocol. Replay valid and damaged NMEA sentences or Modbus RTU frames with realistic timing and verify recovery. |
 | 11 | Optimization 05–06 | Verified in simulation | [Share a message](messages.md) among independent readers. Preserve UTF-8 bytes, bound wakeups, handle pressure and cleanup, and test shell and cross-core delivery. |
 | 11a | 11 green | Verified in simulation | Add [direct routes](messages.md#direct-routes) without a channel. Expose partial delivery. Check two readers on ATtiny25/45/85 and mixed builds. |
-| 11b | 11 | Ready | Route numeric topics from multiple publishers through a broker. Budget deliveries per turn, retain upstream loans correctly and test slow readers, cancellation and topic isolation. |
+| 11b | 11 | Verified in simulation | Route numeric topics from multiple publishers through a broker. Budget deliveries per turn, retain upstream loans correctly and test slow readers, cancellation and topic isolation. |
 
 ## 01 evidence, 12 December 2026
 
@@ -606,3 +606,21 @@ bytes / longest simulated scheduler pass in µs.
 | ATmega2560 | 2356 / 116 / 16 | 3484 / 150 / 48 | 4892 / 178 / 84 | 3102 / 155 / 32 | 5642 / 204 / 80 |
 | RP2040 | 9064 / 1652 / 2 | 10044 / 1696 / 5 | 12092 / 1712 / 8 | 9664 / 1688 / 3 | 12692 / 1736 / 8 |
 | RP2350 | 8476 / 1288 / 2 | 9440 / 1332 / 3 | 11392 / 1348 / 5 | 9064 / 1324 / 3 | 11980 / 1372 / 5 |
+
+## 11b topic delivery
+
+Run `bash tools/test_broker.sh host avr rp2` and
+`bash tools/test_ipc_messages.sh host avr rp2`. Host checks include
+[topic selection](messages.md#numeric-topics) through the shell, budgets
+1, 2 and 8, a broadcast during dispatch, a held loan, late replacement
+of a reader and producer and broker cancellation. The example delivers
+32 publications as 48 matching deliveries over 128 turns. The baseline
+runs the same five clients without messaging. Each entry gives flash
+bytes / static RAM bytes / longest observed turn in µs.
+
+| Target | Disabled | Budget 1 | Budget 2 |
+|---|---:|---:|---:|
+| ATmega328P | 2396 / 209 / 12 | 5482 / 334 / 156 | 5484 / 334 / 220 |
+| ATmega2560 | 2548 / 209 / 8 | 5636 / 334 / 160 | 5638 / 334 / 232 |
+| RP2040 | 9172 / 1804 / 1 | 12712 / 2004 / 15 | 12760 / 2004 / 21 |
+| RP2350 | 8592 / 1440 / 1 | 12088 / 1640 / 10 | 12136 / 1640 / 13 |

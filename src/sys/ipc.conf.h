@@ -25,6 +25,15 @@
 #ifndef IPC_CONF_ROUTES
 #define IPC_CONF_ROUTES 0
 #endif
+#ifndef IPC_CONF_BROKER
+#define IPC_CONF_BROKER 0
+#endif
+#ifndef IPC_CONF_BROKER_BUDGET
+#define IPC_CONF_BROKER_BUDGET 1
+#endif
+#if IPC_CONF_BROKER && (IPC_CONF_CHANNELS < 2 || IPC_CONF_BROKER_BUDGET < 1 || IPC_CONF_BROKER_BUDGET > 8)
+#error "IPC_CONF_BROKER needs at least two channels and a budget of 1..8"
+#endif
 #define IPC_MESSAGES_ENABLED (IPC_CONF_CHANNELS || IPC_CONF_ROUTES)
 #if IPC_CONF_CHANNELS < 0 || IPC_CONF_CHANNELS > 255
 #error "IPC_CONF_CHANNELS must be 0..255"

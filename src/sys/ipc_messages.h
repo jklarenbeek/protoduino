@@ -10,16 +10,30 @@ extern "C" {
 #endif
 
 #if IPC_CONF_CHANNELS
+#if IPC_CONF_BROKER
+typedef struct {
+  uint8_t topic[IPC_CONF_SUBSCRIBERS];
+  uint8_t remaining;
+} ipc_topics_t;
+#define IPC_TOPICS_INIT , NULL
+bool ipc_subscribe_topic(struct process *broker, struct process *reader, uint8_t topic);
+bool ipc_get_topic(struct process *broker, struct process *reader, uint8_t *topic);
+#else
+#define IPC_TOPICS_INIT
+#endif
 typedef struct {
   ipc_ring_t ring;
   struct process *producer;
   struct process *reader[IPC_CONF_SUBSCRIBERS];
   bool waiting;
+#if IPC_CONF_BROKER
+  ipc_topics_t *topics;
+#endif
 } ipc_channel_t;
 
 #define IPC_CHANNEL(name, depth) \
   IPC_RING_STORAGE(name, depth); \
-  static ipc_channel_t name = { IPC_RING_INIT(name), NULL, { NULL }, false }
+  static ipc_channel_t name = { IPC_RING_INIT(name), NULL, { NULL }, false IPC_TOPICS_INIT }
 
 /* Zero-initialize one per consumer. Keep it across turns for round-robin
  * delivery from multiple sources. Only the borrowing process may release. */

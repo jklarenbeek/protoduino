@@ -92,6 +92,9 @@ static bool detach(ipc_channel_t *ch, struct process *p, bool finished)
   if (i == IPC_CONF_SUBSCRIBERS || !ipc_ring_remove(&ch->ring, 1u << i, finished))
     return false;
   ch->reader[i] = NULL;
+#if IPC_CONF_BROKER
+  if (ch->topics) ch->topics->remaining &= ~(1u << i);
+#endif
   wake_producer(ch);
   return true;
 }
@@ -100,6 +103,9 @@ ipc_result_t ipc_publish(ipc_channel_t *ch, const ipc_msg_t *m)
 {
   CC_ATOMIC_SHARED() {
     if (!ch || !live(ch->producer)) return IPC_INVALID;
+#if IPC_CONF_BROKER
+    if (ch->topics) return IPC_INVALID; /* only the broker forwards loans */
+#endif
     ipc_result_t result = ipc_ring_publish(&ch->ring, m);
     if (result == IPC_WOULD_BLOCK) ch->waiting = true;
     if (result == IPC_PUBLISHED) {
@@ -195,6 +201,43 @@ static void close_channel(ipc_channel_t *ch)
 
 #endif /* IPC_CONF_CHANNELS */
 
+#if IPC_CONF_BROKER
+bool ipc_subscribe_topic(struct process *broker, struct process *p, uint8_t topic)
+{
+  CC_ATOMIC_SHARED() {
+    if (!live(broker) || !live(p) || p == broker) return false;
+#if IPC_CONF_ROUTES
+    if (route(broker, p)) return false;
+#endif
+    ipc_channel_t *ch = source(broker);
+    ipc_channel_t *other = source(p);
+    if (!ch || !ch->topics || (other && other->topics) ||
+        reader_index(ch, p) != IPC_CONF_SUBSCRIBERS) return false;
+    uint8_t i = reader_index(ch, NULL);
+    if (i == IPC_CONF_SUBSCRIBERS || !ipc_ring_add(&ch->ring, 1u << i, IPC_ALL))
+      return false;
+    ch->reader[i] = p;
+    ch->topics->topic[i] = topic;
+    return true;
+  }
+  return false;
+}
+
+bool ipc_get_topic(struct process *broker, struct process *reader, uint8_t *topic)
+{
+  if (!broker || !reader || !topic) return false;
+  CC_ATOMIC_SHARED() {
+    ipc_channel_t *ch = source(broker);
+    if (!ch || !ch->topics) return false;
+    uint8_t i = reader_index(ch, reader);
+    if (i == IPC_CONF_SUBSCRIBERS) return false;
+    *topic = ch->topics->topic[i];
+    return true;
+  }
+  return false;
+}
+#endif
+
 bool ipc_subscribe(struct process *producer, struct process *p, ipc_policy_t policy)
 {
   CC_ATOMIC_SHARED() {
@@ -205,6 +248,9 @@ bool ipc_subscribe(struct process *producer, struct process *p, ipc_policy_t pol
 #if IPC_CONF_CHANNELS
     ipc_channel_t *ch = source(producer);
     if (ch && reader_index(ch, p) != IPC_CONF_SUBSCRIBERS) return false;
+#if IPC_CONF_BROKER
+    if (ch && ch->topics) return false;
+#endif
 #endif
 #if IPC_CONF_ROUTES
     if (policy == IPC_DIRECT) {

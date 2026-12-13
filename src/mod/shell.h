@@ -254,6 +254,9 @@ static const char shell_help[] CC_PROGMEM =
 #endif
 #if IPC_MESSAGES_ENABLED
   " sub unsub"
+#if IPC_CONF_BROKER
+  " topic"
+#endif
 #endif
 #if SHELL_LOADER
   " get del"
@@ -450,6 +453,17 @@ static uint8_t shell_line_subscription(process_shell_t *s)
   shell_name(s, s->it);
   shell_text(s, PSTR(" => "));
   shell_name(s, p);
+#if IPC_CONF_BROKER
+  uint8_t topic;
+  if (ipc_get_topic(s->it, p, &topic)) {
+    shell_text(s, PSTR(" topic "));
+    if (topic >= 100) shell_put(s, '0' + topic / 100);
+    if (topic >= 10) shell_put(s, '0' + topic / 10 % 10);
+    shell_put(s, '0' + topic % 10);
+    shell_eol(s);
+    return 1;
+  }
+#endif
   switch (policy) {
 #if IPC_CONF_CHANNELS
     case IPC_ALL:    shell_text(s, PSTR(" all")); break;
@@ -551,6 +565,16 @@ static uint8_t shell_command(process_shell_t *s, struct process *self, uint8_t c
     return 0; // nobody by that name
 
 #if IPC_MESSAGES_ENABLED
+#if IPC_CONF_BROKER
+  if (cmd == 't') {
+    len = shell_word(s, 0, &word);
+    if (len != 5 || strncmp_P(word, PSTR("topic"), 5) || shell_word(s, 4, &word)) return 0;
+    uint16_t topic;
+    len = shell_word(s, 3, &word);
+    return shell_uint(word, len, &topic) && topic < 256 &&
+           ipc_subscribe_topic(p, shell_process(s, 2), (uint8_t)topic);
+  }
+#endif
   if (cmd == '!')
   {
     struct process *reader = shell_process(s, 2);

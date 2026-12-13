@@ -82,6 +82,7 @@ while the system runs.
 | [`46-shell-lab`](5-systems/46-shell-lab) | ATmega328P, ATmega2560, RP2040, RP2350 | Try [named pipelines](../docs/shell-campaign.md), live configuration, scripts, editing and AVR presets. |
 | [`47-environment`](5-systems/47-environment) | ATmega328P, ATmega2560, RP2040, RP2350 | Run a simulated SHT3x and SSD1306 on the [same I²C bus](../docs/i2c.md#sensor-and-display). |
 | [`48-streams`](5-systems/48-streams) | ATmega328P, ATmega2560, RP2040, RP2350 | [Select fields](../docs/records.md#selecting-fields) from key-value, CSV and JSON records. Replay timed NMEA sentences. |
+| [`49-topics`](5-systems/49-topics) | ATmega328P, ATmega2560, RP2040, RP2350 | [Route numeric topics](../docs/messages.md#numeric-topics) from two publishers to three subscribers. |
 
 `docs/loader.md` is the manual for this track: modules, the shell, flash slots,
 the bootloader and the tools.

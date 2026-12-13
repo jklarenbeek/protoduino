@@ -243,3 +243,31 @@ the shell parser and the scheduler. Add `avr` and `rp2` for the simulator
 checks. Set `PROTOSIM` if the executable is outside
 `../protosim/bin/protosim`. The [RP2 build](rp2.md) also needs the Pico SDK
 and Arm toolchain. See the [measured sizes, stack usage and scheduler times](library-campaign.md#11-and-11a-evidence-13-december-2026).
+
+## Numeric topics
+
+[49-topics](../examples/5-systems/49-topics/49-topics.ino) uses two publishers
+and three readers. Compile every translation unit with
+`-DIPC_CONF_BROKER=1 -DIPC_CONF_CHANNELS=3 -DIPC_CONF_SUBSCRIBERS=3`.
+Include `mod/broker.h`, create a broker with `process_new` and let it
+receive INIT to bind its own output. The broker is off by default.
+
+1. Bind one shared channel for each publisher. Use `ipc_subscribe` to
+   make the broker a reader of each channel. Choose `IPC_ALL` to retain
+   every queued message.
+2. Call `ipc_subscribe_topic(&router.base, &display.base, 7)` or enter
+   `topic broker display 7` on a writable shell. A reader selects one
+   `ipc_msg_t.type` from 0 to 255 per broker. Use `ipc` to inspect links
+   and `unsub broker display` to remove one. Ordinary unfiltered subscriptions
+   to the broker are refused. Do not chain brokers or create cycles.
+3. Readers use the same `ipc_receive` and `ipc_release` calls as before.
+   The broker holds one upstream loan across all matching deliveries.
+   A slow reader therefore delays the next message, including other topics.
+   Choose separate brokers when they need independent progress.
+
+`IPC_CONF_BROKER_BUDGET` limits newly scheduled deliveries per poll from
+1 to 8, default 1. Readers added during delivery wait for the next message.
+Unsubscribing cancels undispatched work. A held loan must first be released
+or the reader must finish cleanup. Broker cleanup waits for outstanding
+loans. Keep all channel, process and message storage alive until cleanup
+finishes.

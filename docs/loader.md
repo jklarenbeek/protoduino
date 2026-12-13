@@ -120,6 +120,7 @@ full to distinguish them from `stop` and `unjoin`.
 | `script` | Run the sketch's flash script. |
 | `ipc` | Show pipes such as `ticker > blink` and message subscriptions such as `temp => log all`. |
 | `sub <a> <b> [mode]`, `unsub <a> <b>` | Add or remove one [message subscription](messages.md) from producer `a` to reader `b` when messaging is enabled. |
+| `topic broker <name> <id>` | Subscribe a reader to one [numeric topic](messages.md#numeric-topics) when the broker is enabled. |
 | `join <a> <b>`, `unjoin <a>` | Connect the output of `a` to the input of `b`; take it away. |
 | `write <name> text` | Write text to the input of a process. |
 | `log` | What the kernel logged: name, severity, event, code. |
