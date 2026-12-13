@@ -92,3 +92,53 @@ bash tools/test_regex.sh avr rp2
 
 The [library campaign](library-campaign.md#04-evidence-13-december-2026)
 records target sizes, timing and simulator results.
+
+## Selecting fields
+
+[48-streams](../examples/5-systems/48-streams/48-streams.ino) uses
+`lib/text/fields.h`. Start one reader per requested value. Pass borrowed
+input spans to `field_feed` and release them immediately. Keep the key and
+output buffer until `field_finish`. Only `FIELD_OK` commits the selected
+bytes. They can contain zero and have no trailing terminator.
+
+```c
+field_reader_t reader;
+uint8_t out[16];
+field_begin(&reader, FIELD_JSON, "x", 0, out, sizeof(out));
+field_feed(&reader, (const uint8_t *)"{\"x\":4", 6);
+field_feed(&reader, (const uint8_t *)"2}", 2);
+int32_t value;
+if (field_finish(&reader) == FIELD_OK && field_i32(out, reader.length, &value)) {
+    /* value is 42 */
+}
+```
+
+* `FIELD_KV` reads `key=value&other=next`. Backslash escapes the next
+  byte. `FIELD_CSV` uses zero-based column numbers and doubled quotes
+  within quoted fields. Pass a complete logical record without its final
+  line break. A quoted field can contain a newline.
+* `FIELD_JSON` selects the first scalar matching an object key at any
+  depth. It checks the complete document, decodes escapes and surrogate
+  pairs, and preserves the spelling of numbers, booleans and null.
+  `FIELD_CONF_DEPTH` defaults to four container levels. The stack takes
+  one byte per level. Link the library UTF-8 codec for Unicode escapes.
+* `FIELD_MISSING`, `FIELD_INVALID` and `FIELD_LIMIT` distinguish an absent
+  field, malformed input and a full output buffer or depth limit. Call
+  `field_begin` for the next record. `field_i32` leaves its destination
+  alone on overflow or invalid syntax.
+* Set any of `FIELD_CONF_KV`, `FIELD_CONF_CSV` and `FIELD_CONF_JSON` to
+  zero to omit a parser. Bound the work per turn by passing a limited
+  span. The example uses `STREAM_BUDGET=4`.
+
+### NMEA sentences
+
+Include `lib/text/nmea.h` and initialize a reader with
+`nmea_begin(&decoder, column, buffer, sizeof(buffer))`. Feed each byte
+and its arrival time in microseconds to `nmea_byte`. Only `NMEA_OK`
+commits the chosen field. Column 0 is the sentence identifier.
+The reader checks dollar-prefixed ASCII with two checksum digits and
+CRLF, following the [Garmin sentence format](https://static.garmincdn.com/pumac/GPS_16x_tech_specs.pdf#page=14).
+It checks the frame and leaves sentence-specific interpretation to the sketch.
+A new dollar sign restarts reception. The default `NMEA_CONF_BYTES` limit
+is 82 bytes and `NMEA_CONF_GAP_US` is 100000 µs. Set the latter to zero
+to remove timeout tracking. Set `STREAM_NMEA=0` to omit the example's replay.

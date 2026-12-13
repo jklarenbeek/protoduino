@@ -12,7 +12,8 @@ Protosim **07** verified CLI and MCP diagnostics. Protosim **10**
 verified the packaged servers. [Shared messages and direct routes](#11-and-11a-evidence-13-december-2026)
 passed **11** and **11a** in simulation. [Fixed-point PI control](#07-evidence-13-december-2026)
 passed **07** on seven simulated targets. The [shell campaign](shell-campaign.md) passed SH01–SH10. [Orders 06 and 08](#06-and-08-shared-device-checks) passed with simulated
-devices. Take **09** and **10** next, then **11b**.
+devices. [Orders 09 and 10](#09-and-10-streamed-input) passed on four simulated targets.
+Take **11b** next.
 Keep I²C and SPI board verification in
 **03a** and **03c** respectively.
 The [generated UTF-8 matcher](optimization-campaign.md#generated-dfa-and-interrupt-polls)
@@ -39,11 +40,11 @@ repeatable test with each feature.
 | 06 | 03 | Verified in simulation | Read an environmental sensor without holding the bus during conversion. Check calibration, another client's progress during a delayed conversion and recovery after a missing response. |
 | 07 | 01 | Verified in simulation | Add [fixed-point PI control](pi.md) beside `smooth`, `limit` and `curve`. Check saturation, integral windup and variable sample intervals against reference traces. |
 | 08 | 03 | Verified in simulation | Drive a small display in bounded transfers. Compare page output and required RAM with a full framebuffer and exercise a delayed display. |
-| 09 | 04 | Open | Parse selected fields from streamed key-value, CSV and JSON input. Check escaping, split UTF-8, numeric overflow and configurable depth. |
-| 10 | 04 | Open | Start with one selectable serial protocol. Replay valid and damaged NMEA sentences or Modbus RTU frames with realistic timing and verify recovery. |
+| 09 | 04 | Verified in simulation | Parse selected fields from streamed key-value, CSV and JSON input. Check escaping, split UTF-8, numeric overflow and configurable depth. |
+| 10 | 04 | Verified in simulation | Start with one selectable serial protocol. Replay valid and damaged NMEA sentences or Modbus RTU frames with realistic timing and verify recovery. |
 | 11 | Optimization 05–06 | Verified in simulation | [Share a message](messages.md) among independent readers. Preserve UTF-8 bytes, bound wakeups, handle pressure and cleanup, and test shell and cross-core delivery. |
 | 11a | 11 green | Verified in simulation | Add [direct routes](messages.md#direct-routes) without a channel. Expose partial delivery. Check two readers on ATtiny25/45/85 and mixed builds. |
-| 11b | 11 | Deferred | Route numeric topics from multiple publishers through a broker. Budget deliveries per turn, retain upstream loans correctly and test slow readers, cancellation and topic isolation. |
+| 11b | 11 | Ready | Route numeric topics from multiple publishers through a broker. Budget deliveries per turn, retain upstream loans correctly and test slow readers, cancellation and topic isolation. |
 
 ## 01 evidence, 12 December 2026
 
@@ -587,3 +588,21 @@ the devices finish, with a ceiling of 30000 passes. No physical bus was used.
 | ATmega2560 | 2982 / 150 / 24 | 4038 / 204 / 144 | 3816 / 226 / 56 | 4826 / 290 / 144 |
 | RP2040 | 9720 / 1680 / 2 | 11000 / 1732 / 6 | 10588 / 1752 / 5 | 12236 / 1808 / 7 |
 | RP2350 | 9084 / 1316 / 2 | 10340 / 1368 / 3 | 9976 / 1388 / 4 | 11536 / 1444 / 5 |
+
+## 09 and 10 streamed input
+
+`bash tools/test_streams.sh host avr rp2` checks each split of the
+[field fixtures](records.md#selecting-fields) in C99 and C++11. Cases cover
+surrogate pairs, multibyte keys and values, quoting, malformed input,
+depth, integer overflow and recovery after a damaged sentence. The
+example processes up to four text bytes per turn and replays three
+sentences at 2084 µs per byte. It accepts both good frames and reports
+the intervening checksum failure. Figures give flash bytes / static RAM
+bytes / longest simulated scheduler pass in µs.
+
+| Target | Disabled | KV and CSV | Plus JSON | NMEA alone | All |
+|---|---:|---:|---:|---:|---:|
+| ATmega328P | 2204 / 116 / 12 | 3334 / 150 / 44 | 4742 / 178 / 80 | 2950 / 155 / 32 | 5492 / 204 / 80 |
+| ATmega2560 | 2356 / 116 / 16 | 3484 / 150 / 48 | 4892 / 178 / 84 | 3102 / 155 / 32 | 5642 / 204 / 80 |
+| RP2040 | 9064 / 1652 / 2 | 10044 / 1696 / 5 | 12092 / 1712 / 8 | 9664 / 1688 / 3 | 12692 / 1736 / 8 |
+| RP2350 | 8476 / 1288 / 2 | 9440 / 1332 / 3 | 11392 / 1348 / 5 | 9064 / 1324 / 3 | 11980 / 1372 / 5 |
