@@ -3,11 +3,12 @@
 ## Router
 
 Work alongside the [optimization campaign](optimization-campaign.md).
-The [button and encoder checks](#02-evidence-13-december-2026) and
-[shared I²C checks](#03-evidence-13-december-2026) passed in simulation.
+The [button and encoder checks](#02-evidence-13-december-2026),
+[shared I²C checks](#03-evidence-13-december-2026) and
+[SPI checks](#03b-evidence-13-december-2026) passed in simulation.
 Protosim **08g** verified RP2350 sleep acceleration on Linux and Windows
-under Wine. Take **03b** next for SPI, then return to Protosim **06**.
-Keep I²C board verification in **03a**.
+under Wine. Return to Protosim **06** next. Keep I²C and SPI board
+verification in **03a** and **03c** respectively.
 The [generated UTF-8 matcher](optimization-campaign.md#generated-dfa-and-interrupt-polls)
 passed optimization order **08** in simulation.
 
@@ -25,7 +26,8 @@ repeatable test with each feature.
 | 02 | None | Verified in simulation | [Debounce buttons](buttons.md) using timestamped levels. Make hold, repeat and quadrature decoding optional. Replay bounce, wraparound, simultaneous inputs and missed transitions. Check the standalone cost on ATtiny. |
 | 03 | Optimization 05–06 | Verified with a fake controller | [Share a nonblocking I²C bus](i2c.md). Test timeouts, missing devices, repeated starts, contention and cancellation. |
 | 03a | 03 | Hardware open | Implement a physical controller driver. Check START, repeated START, final NACK, STOP and recovery on a board. Repeat the contention, cancellation and timeout tests with real peripherals. |
-| 03b | Optimization 05–06 | Ready | Add SPI independently. Use a fake controller to check full-duplex bytes, chip-select lifetime, settings changes between clients and cancellation during a delayed transfer. Repeat on a board separately. |
+| 03b | Optimization 05–06 | Verified in simulation | [Share an SPI bus](spi.md) independently of I²C. Check full-duplex bytes, chip-select lifetime, settings changes between clients and cancellation during a delayed transfer. |
+| 03c | 03b | Hardware open | Repeat SPI loopback on a board. Capture SCK, MOSI, MISO and both selects. Check modes, rate limits, cancellation mid-byte and the next client's first byte with real peripherals. Measure hardware controller drivers separately. |
 | 04 | Optimization 01, 03–06 | Ready | Extract bounded record parsing from the UTF-8 regex pipe. Test CRLF, four-byte characters split across a ring, oversized input and recovery. Keep binary framing and CRC optional. |
 | 05 | Protosim 05 | Ready | Extend `sys/settings.h` with optional recoverable writes. Interrupt each write step. On reboot accept only the complete old or new record. Preserve the existing EEPROM format by default. |
 | 06 | 03 | Open | Read an environmental sensor without holding the bus during conversion. Check calibration and recovery after a missing response. |
@@ -237,3 +239,67 @@ isolated Wine 11.23 prefix on all four targets. The example returned
 15 ADC checks passed again. These measurements cover a software device.
 Physical drivers, electrical timing and board recovery remain open in
 **03a**.
+
+## 03b evidence, 13 December 2026
+
+The [SPI timing sketch](../tools/tests/spi_bench.ino) ran eight one-byte
+exchanges over 64 broadcasts at a nominal 1 ms interval. The fake controller
+delayed each response by 1500 µs. A second process got zero turns during
+blocking exchanges and 16 during queued exchanges. Both processes received
+all 64 broadcasts. The queue completed each exchange in five ticks including
+selection, two polls and release.
+
+Values are **disabled / blocking / queued**. The first mode retains both
+processes and skips the transfer. Total time sums the 64 `process_run()`
+calls, excluding submission and time between turns. Timer resolution was
+4 µs on the 16 MHz AVRs and 1 µs on RP2.
+
+| Target | Longest turn µs | Total µs | Flash B | Static RAM B |
+|---|---:|---:|---:|---:|
+| ATmega328P | 28 / 1532 / 48 | 1508 / 13664 / 2380 | 2682 / 2784 / 3850 | 193 / 198 / 243 |
+| ATmega2560 | 28 / 1532 / 48 | 1544 / 13724 / 2428 | 2836 / 2938 / 4008 | 193 / 198 / 243 |
+| RP2040 | 3 / 1503 / 4 | 147 / 12157 / 202 | 9728 / 9824 / 10720 | 1696 / 1704 / 1764 |
+| RP2350 | 2 / 1502 / 3 | 128 / 12127 / 160 | 9132 / 9220 / 10076 | 1332 / 1340 / 1400 |
+
+The [worker](../src/mod/spi.h) grew from 16 to 33 bytes on AVR and from
+32 to 60 on RP2. Each request needs 20 bytes on AVR or 32 on RP2 plus
+its buffers and device settings. The [standalone C probe](../tools/tests/spi_tiny.c)
+cancelled a delayed exchange before a second client exchanged a byte in
+place. All three 8 MHz ATtinys returned 42 and used 75 static RAM bytes
+for the complete probe. ATtiny25 took 1813 simulated cycles from reset
+to the result and used 1134 flash bytes. ATtiny45 and 85 took 1815 cycles
+and used 1138 flash bytes each.
+
+The [queue tests](../tools/tests/spi.c) ran 72 combinations of length,
+buffer layout and poll count in C99 and C++11. They covered 65,535-byte
+requests, wraparound, failed commands and cancellation before or during
+each phase. The [GPIO tests](../tools/tests/spi_soft.c) checked both bit
+orders in all four modes, including a delayed edge and an interrupted
+byte. The [scheduler test](../tools/tests/spi_process.c) passed with inboxes
+and pipelines independently enabled and disabled. A second request finished
+with a full one-byte output pipe. The reader recovered all four UTF-8 bytes.
+Destroying a client during its second byte released the bus for its peer.
+
+The [38-spi example](../examples/4-modules/38-spi/38-spi.ino) used the
+software driver at a 1 ms tick. Two four-byte requests took 140 ticks.
+Loopback produced `53 50 49 20 e2 9c 93 0a` on UART0. The GPIO build drove
+separate selects and sent the same bytes in modes 0 and 3. The
+[trace decoder](../tools/tests/spi_pins.awk) counted 64 clock edges per
+select and recovered the eight MOSI bytes. Holding MISO high returned
+eight `ff` bytes. These measurements cover simulated pins. Physical timing,
+peripheral recovery and native controller drivers remain in **03c**.
+
+| Target | Loopback flash / RAM B | GPIO flash / RAM B |
+|---|---:|---:|
+| ATmega328P | 3548 / 185 | 3600 / 184 |
+| ATmega2560 | 3716 / 185 | 3768 / 184 |
+| RP2040 | 10176 / 1772 | 10320 / 1772 |
+| RP2350 | 9556 / 1416 | 9668 / 1416 |
+
+Run `PROTOSIM=../protosim/bin/protosim bash tools/test_spi.sh host avr rp2`.
+All 31 checks passed with avr-gcc 15.3, Arm GNU 14.2 and Pico SDK 2.2.0.
+The host tests also passed with undefined behavior checks. Linux Protosim
+and the Windows executable under an isolated Wine 11.23 prefix matched
+on all 12 UART transcripts for queued timing, loopback and GPIO, including
+the four sets of GPIO transition timestamps. The 35 scheduler lifecycle
+and 25 I²C checks passed again.

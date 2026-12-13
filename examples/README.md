@@ -62,6 +62,7 @@ sketch decides what is connected to what.
 | [`35-shared-adc`](4-modules/35-shared-adc) | Use a potentiometer and a supply monitor together. Two AVR processes [share the ADC](../docs/adc.md) while other processes run. |
 | [`36-button`](4-modules/36-button) | Connect a push button to ground on D2 or GP2. The LED follows [debounced presses and releases](../docs/buttons.md) while other processes run. |
 | [`37-i2c`](4-modules/37-i2c) | Write and read a simulated [I²C register device](../docs/i2c.md) with two queued requests. UART0 prints `24°C` at 9600 baud. No wiring required. |
+| [`38-spi`](4-modules/38-spi) | Share a [software SPI bus](../docs/spi.md) between two devices. UART0 prints `SPI ✓` at 9600 baud. Use the built-in loopback or connect MOSI to MISO with `SPI_EXAMPLE_GPIO=1`. |
 
 ## 5 Systems
 

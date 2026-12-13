@@ -49,6 +49,7 @@ Process types you connect instead of write, a command line for a running system,
 - [Share the AVR ADC](./docs/adc.md) between `sense` and `vcc` while other processes run. A standalone C interface works without the scheduler.
 - [Debounce buttons and read rotary encoders](./docs/buttons.md) in plain C or C++. The optional `button` process sends one byte per event.
 - [Queue I²C transactions](./docs/i2c.md) from multiple clients in C or C++. Try the optional scheduler process with a simulated register device. Physical controllers still need a driver.
+- [Share an SPI bus](./docs/spi.md) across devices with different clock rates, modes and bit orders. Start with the standalone C or C++ queue and add the scheduler process or software GPIO driver as needed.
 - **Small parts**: on an ATtiny85, 45 or 25 the shell moves to the PC and the part keeps a [port](./src/mod/port.h); three appliances show it: a [keeper](./examples/6-attiny/51-keeper) for another board, a [sentinel](./examples/6-attiny/52-sentinel) that sleeps and records, a [regulator](./examples/6-attiny/53-regulator).
 
 ### 6. [Unicode & UTF-8 Support](./docs/unicode.md)
@@ -170,7 +171,7 @@ Most examples in this repository include a `.ino` file. These folders also defin
 
 - `src/sys/`: Core kernel, protothreads, IPC, the ELF stream and the load thread.
 - `src/mod/` contains process types for pipelines, including ticker, button, blink, upper, vcc, shell, loader, port, sense, pulse, smooth, limit, curve, pwm, record and keeper.
-- `src/lib/` contains utility libraries for UTF-8, input, math and ring buffers.
+- `src/lib/` contains utility libraries for UTF-8, input, I²C, SPI, math and ring buffers.
 - `src/cpu/avr/`: Hardware-specific UART, clock and flash drivers.
 - `boot/`: The bootloader and the script that builds it.
 - `ld/`: Linker script of a loadable module.

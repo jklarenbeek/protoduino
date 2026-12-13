@@ -42,8 +42,9 @@ kept scheduler turns at or below 48 µs on AVR and 4 µs on RP2 with a
 delayed fake I²C controller. Protosim **08g** now skips idle rounds
 on RP2350. The 3,000-value `61-cross-core` workload at 1:64 retained its
 UART bytes and 3,204.644 ms of simulated time on Linux and Windows under
-Wine. Take independent SPI order **03b** next, then return to Protosim
-**06**. I²C hardware verification remains in **03a**.
+Wine. [Library order 03b](library-campaign.md#03b-evidence-13-december-2026)
+verified the SPI queue and GPIO traces on all four targets. Return to
+Protosim **06** next. I²C and SPI board checks remain in **03a** and **03c**.
 The [TUI campaign](tui-roadmap.md#5-implementation-tasks)
 continues with terminal widths in order 05 and the independent cell
 editing API in order 06.
