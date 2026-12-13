@@ -80,6 +80,7 @@ while the system runs.
 | [`44-settings`](5-systems/44-settings) | ATmega328P, ATmega2560 | Change the LED pattern with `tools/port.mjs` at 9600 baud. [Recoverable settings](../docs/settings.md) keep a complete pattern across interrupted saves. |
 | [`45-messages`](5-systems/45-messages) | ATmega328P, ATmega2560, RP2040, RP2350 | Connect two subscribers to a temperature source, pause one and resume it. See [message options and build flags](../docs/messages.md). |
 | [`46-shell-lab`](5-systems/46-shell-lab) | ATmega328P, ATmega2560, RP2040, RP2350 | Try [named pipelines](../docs/shell-campaign.md), live configuration, scripts, editing and AVR presets. |
+| [`47-environment`](5-systems/47-environment) | ATmega328P, ATmega2560, RP2040, RP2350 | Run a simulated SHT3x and SSD1306 on the [same I²C bus](../docs/i2c.md#sensor-and-display). |
 
 `docs/loader.md` is the manual for this track: modules, the shell, flash slots,
 the bootloader and the tools.

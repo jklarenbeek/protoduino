@@ -49,7 +49,7 @@ Process types you connect instead of write, a command line for a running system,
 - **Features**: `ticker | blink` style pipes with `process_connect`, a shell that fits an ATtiny85, flash slots, a 2 KB bootloader that takes the unmodified `.elf` file.
 - [Share the AVR ADC](./docs/adc.md) between `sense` and `vcc` while other processes run. A standalone C interface works without the scheduler.
 - [Debounce buttons and read rotary encoders](./docs/buttons.md) in plain C or C++. The optional `button` process sends one byte per event.
-- [Queue I²C transactions](./docs/i2c.md) from multiple clients in C or C++. Try the optional scheduler process with a simulated register device. Physical controllers still need a driver.
+- [Queue I²C transactions](./docs/i2c.md) from multiple clients in C or C++. Try the optional scheduler process with a simulated register device. [Measure temperature and draw a frame](./docs/i2c.md#sensor-and-display) on the same simulated bus. Physical controllers still need a driver.
 - [Share an SPI bus](./docs/spi.md) across devices with different clock rates, modes and bit orders. Start with the standalone C or C++ queue and add the scheduler process or software GPIO driver as needed.
 - [Control a fan with fixed-point PI](./docs/pi.md) using four bytes of state. The optional `pi` process accepts byte samples and pauses integration when its output is blocked.
 - **Small parts**: on an ATtiny85, 45 or 25 the shell moves to the PC and the part keeps a [port](./src/mod/port.h); three appliances show it: a [keeper](./examples/6-attiny/51-keeper) for another board, a [sentinel](./examples/6-attiny/52-sentinel) that sleeps and records, a [regulator](./examples/6-attiny/53-regulator).

@@ -11,9 +11,8 @@ The [button and encoder checks](#02-evidence-13-december-2026),
 Protosim **07** verified CLI and MCP diagnostics. Protosim **10**
 verified the packaged servers. [Shared messages and direct routes](#11-and-11a-evidence-13-december-2026)
 passed **11** and **11a** in simulation. [Fixed-point PI control](#07-evidence-13-december-2026)
-passed **07** on seven simulated targets. The [shell campaign](shell-campaign.md) passed SH01–SH10. Take **06** with the
-simulated I²C controller from **03**. Keep the topic broker in **11b**
-for later.
+passed **07** on seven simulated targets. The [shell campaign](shell-campaign.md) passed SH01–SH10. [Orders 06 and 08](#06-and-08-shared-device-checks) passed with simulated
+devices. Take **09** and **10** next, then **11b**.
 Keep I²C and SPI board verification in
 **03a** and **03c** respectively.
 The [generated UTF-8 matcher](optimization-campaign.md#generated-dfa-and-interrupt-polls)
@@ -37,9 +36,9 @@ repeatable test with each feature.
 | 03c | 03b | Hardware open | Repeat SPI loopback on a board. Capture SCK, MOSI, MISO and both selects. Check modes, rate limits, cancellation mid-byte and the next client's first byte with real peripherals. Measure hardware controller drivers separately. |
 | 04 | Optimization 01, 03–06 | Verified in simulation | Extract [bounded record parsing](records.md) from the UTF-8 regex pipe. Test CRLF, four-byte characters split across a ring, oversized input and recovery. Keep binary framing and CRC optional. |
 | 05 | Protosim 05 | Verified in simulation | Extend `sys/settings.h` with optional [recoverable writes](settings.md). Interrupt each write step. On reboot accept only the complete old or new record. Preserve the existing EEPROM format by default. |
-| 06 | 03 | Ready | Read an environmental sensor without holding the bus during conversion. Check calibration, another client's progress during a delayed conversion and recovery after a missing response. |
+| 06 | 03 | Verified in simulation | Read an environmental sensor without holding the bus during conversion. Check calibration, another client's progress during a delayed conversion and recovery after a missing response. |
 | 07 | 01 | Verified in simulation | Add [fixed-point PI control](pi.md) beside `smooth`, `limit` and `curve`. Check saturation, integral windup and variable sample intervals against reference traces. |
-| 08 | 03 | Open | Drive a small display in bounded transfers. Compare page output and required RAM with a full framebuffer and exercise a delayed display. |
+| 08 | 03 | Verified in simulation | Drive a small display in bounded transfers. Compare page output and required RAM with a full framebuffer and exercise a delayed display. |
 | 09 | 04 | Open | Parse selected fields from streamed key-value, CSV and JSON input. Check escaping, split UTF-8, numeric overflow and configurable depth. |
 | 10 | 04 | Open | Start with one selectable serial protocol. Replay valid and damaged NMEA sentences or Modbus RTU frames with realistic timing and verify recovery. |
 | 11 | Optimization 05–06 | Verified in simulation | [Share a message](messages.md) among independent readers. Preserve UTF-8 bytes, bound wakeups, handle pressure and cleanup, and test shell and cross-core delivery. |
@@ -566,3 +565,25 @@ checks and `tools/test_loader_memory.sh` also passed. Builds used
 avr-gcc 15.3 (ATmegas at 16 MHz), Arm GNU 14.2 and Pico SDK 2.2.0 with
 Linux Protosim `7c2732d`. Times and stack usage describe these simulations.
 Measure again on hardware with the application's interrupts and load.
+
+## 06 and 08 shared device checks
+
+Run `bash tools/test_peripherals.sh host avr rp2`. C99 and C++11 tests
+compare 1024 display bytes, including incomplete last chunks, and check
+1, 7, 16 and 128-byte transfers. They also cover missing responses, bad
+CRC, calibration, counter wrap, delayed completion, timeout and cancellation.
+The [example](i2c.md#sensor-and-display) reports 25.00 °C and 50.00% RH.
+Each simulated AVR completes 12 display transactions during conversion.
+Both RP2 models complete 72. The full display state takes 45 bytes on AVR
+and 64 on RP2, compared with 1024 bytes for just the 128×64 framebuffer.
+
+Each entry gives flash bytes / static RAM bytes / longest observed
+`process_run()` in µs. Runs last at least 6500 passes and continue until
+the devices finish, with a ceiling of 30000 passes. No physical bus was used.
+
+| Target | Neither | Sensor | Display | Both |
+|---|---:|---:|---:|---:|
+| ATmega328P | 2826 / 150 / 24 | 3882 / 204 / 140 | 3656 / 226 / 56 | 4666 / 290 / 140 |
+| ATmega2560 | 2982 / 150 / 24 | 4038 / 204 / 144 | 3816 / 226 / 56 | 4826 / 290 / 144 |
+| RP2040 | 9720 / 1680 / 2 | 11000 / 1732 / 6 | 10588 / 1752 / 5 | 12236 / 1808 / 7 |
+| RP2350 | 9084 / 1316 / 2 | 10340 / 1368 / 3 | 9976 / 1388 / 4 | 11536 / 1444 / 5 |

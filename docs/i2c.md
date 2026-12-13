@@ -120,3 +120,33 @@ Run `bash tools/test_i2c.sh` for the host checks or
 `bash tools/test_i2c.sh host avr rp2` with the cross compilers and
 Protosim. The [campaign measurements](library-campaign.md#03-evidence-13-december-2026)
 include simulated scheduler latency, flash and static RAM.
+
+## Sensor and display
+
+[47-environment](../examples/5-systems/47-environment/47-environment.ino)
+uses a simulated controller. Its first frame runs alongside a measurement.
+The second displays the measured humidity as a bar. Set `ENV_SENSOR=0`
+or `ENV_DISPLAY=0` to build either part independently. A real setup needs
+a controller driver, a powered sensor and a panel-specific reset and power
+sequence. Both headers work without the scheduler.
+
+* Zero-initialize `sht3x_t` from `lib/bus/sht3x.h`. Call
+  `sht3x_begin(&sensor, &bus, 0x44, 50000)` once and pass microseconds to
+  `sht3x_step(&sensor, now)`. The bus is free between the measurement
+  command and the read. The default `SHT3X_CONF_CONVERSION_US` is 16000
+  for high repeatability at 2.4–5.5 V. Choose a delay for the actual supply.
+  Both CRCs must pass before `temperature` and `humidity` change. They use
+  hundredths of °C and percent RH. Optional offsets in the same units
+  compile out with `SHT3X_CONF_CALIBRATION=0`. See the
+  [SHT3x-DIS timing, commands and conversion formulas](https://sensirion.com/media/documents/213E6A3B/63A5A569/Datasheet_SHT3x_DIS.pdf).
+* Zero-initialize `ssd1306_t` from `lib/bus/ssd1306.h`. Call
+  `ssd1306_begin(&display, &bus, 0x3c, 128, 8, 50000, render, context)`
+  and advance with `ssd1306_step(&display)`. Width is 1–128 columns,
+  height 1–8 eight-pixel pages. Fill the supplied output bytes, one per
+  column, with bit zero at the top. `SSD1306_CONF_CHUNK` defaults to 16.
+  Keep the renderer context valid throughout the frame and reserve this
+  panel for a single writer. See the [SSD1306 page addressing commands](https://www.olimex.com/Products/Modules/LCD/MOD-OLED-128x64/resources/SSD1306.pdf#page=37).
+* Each begin returns `ERR_SUCCESS` when queued. Call `i2c_step` once per
+  turn and advance each active client until it returns a status other
+  than `ERR_YIELDING`. Retry after a terminal error with a fresh begin.
+  Use `sht3x_cancel` or `ssd1306_cancel` before releasing an active client.
