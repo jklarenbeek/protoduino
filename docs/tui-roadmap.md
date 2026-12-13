@@ -12,7 +12,8 @@ Orders **01–04** passed their host and simulator checks. [Order 04](optimizati
 reduced an unchanged buffered frame to 504 simulated µs on ATmega2560,
 59 on RP2040 and 38 on RP2350. All three still sent zero bytes.
 [Orders 05–07](#05-to-07-terminal-canvas-and-pointer-checks) passed the terminal,
-host and simulator checks. Order **08** needs physical UART captures.
+host and simulator checks. [Order 08](optimization-campaign.md#10-board-and-uart-comparison) has a working
+three-rate test and needs physical UART captures.
 See [section 7](#7-compatibility) for the application interface.
 
 ---
@@ -292,7 +293,7 @@ flags (dirty, wide, continuation) make a cell of 4 bytes instead of 7:
 | 05 | 02 | Verified with Konsole and VTE | Evaluate extended grapheme sequences with terminal-specific widths and bounded storage. Test clipping and cursor positions on real terminals. |
 | 06 | 02 | Verified in simulation | Evaluate an independent cell-editing API for clear, line drawing and scroll operations. Measure extra RAM against the scratch-row design. |
 | 07 | 06 | Verified in simulation | Add optional SGR 1006 mouse reporting and hit testing. Compare a cell-to-element table with layout traversal. Charge no RAM to keyboard-only builds. |
-| 08 | 03 | Needs hardware | Compare simulator estimates against boards and UART captures at 9,600, 115,200 and 1,000,000 baud. Include scheduler latency under back-pressure. |
+| 08 | 03 | Simulated, board open | Compare [the UART reference](optimization-campaign.md#10-board-and-uart-comparison) against boards and UART captures at 9,600, 115,200 and 1,000,000 baud. Include scheduler latency under back-pressure. |
 
 The row compositor compares final cells directly, which prevents a parent
 fill followed by a child repaint from generating spurious changes. It

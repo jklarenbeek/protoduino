@@ -25,7 +25,7 @@ in a developer's checkout.
 | 07 | 03 | Verified in simulation | Complete PD09 for `free_mem`. Define a meaningful result for each supported target and test large gaps and unsupported heaps. Recheck RAM and stack budgets for module loading. Exclude fuse and EEPROM sections from sketch memory totals. |
 | 08 | 01, 06 | Verified in simulation | Follow the [generated DFA campaign](regex.md#campaign-for-a-generated-dfa). Retain UTF-8 in the pipe. Compare flash, per-stream RAM, work bounds and longest observed scheduler turns with Thompson. Check interrupt polls during dispatch. |
 | 09 | 01, 06 | Verified in simulation | Evaluate [optional screen diffs](#09-optional-screen-diffs) from the [TUI roadmap](tui-roadmap.md). Verify cell widths, partial UTF-8 at wraps, display equivalence and bytes sent. Existing sketches must still build without a screen buffer. |
-| 10 | 01–04 | Needs hardware | Compare simulator estimates to board counters on a larger AVR and RP2. Check RP2 concurrent execution, unaligned spans and UART latency under load. |
+| 10 | 01–04 | Simulated, board open | Compare [simulator estimates](#10-board-and-uart-comparison) to board counters on a larger AVR and RP2. Check RP2 concurrent execution, unaligned spans and UART latency under load. |
 | 11 | Protosim 03 | Verified under Wine | Connect the host tools over raw loopback TCP. Test binary frames, invalid endpoints and disconnects. Use `talk.mjs` to start `upper` on both the ATmega328P and RP2040 shell and check `HELLO`. |
 | 12 | 05–06 | Verified in simulation | Resolve PD03 and PD04. Check [startup and reuse](#12-process-startup-and-mailbox-reuse) with full rings, pending broadcasts, early polls, remote mail and AVR module unloading. Keep ISR work bounded. |
 | 13 | 06 | Verified in simulation | Resolve PD15. Send a [burst larger than the serial TX ring](#13-serial-tx-without-a-tick) to a slow UART with no tick. Require exact output, continued event progress and sleep after draining. |
@@ -63,6 +63,79 @@ The [library campaign](library-campaign.md) tracks new modules alongside
 these orders. Its [ADC measurements](library-campaign.md#01-evidence-12-december-2026)
 use the scheduler behavior verified in orders 05 and 06. Run
 `bash tools/test_adc.sh avr rp2` to repeat the checks.
+
+## 10 Board and UART comparison
+
+This order shares a fixture with [TUI 08](tui-roadmap.md#5-implementation-tasks).
+[board_uart.ino](../tools/tests/board_uart.ino) uses the normal serial device
+process and a 40×12 buffered terminal. A separate observer must receive a
+directed event on every renderer step, including every retry when the TX
+pipe fills. The timer starts just before posting and stops in the observer.
+The initial render sends 770 bytes, an unchanged frame sends zero, and
+changing one digit sends seven. The checker excludes the three frame
+markers and the measurement report from those counts.
+
+Run these from the Protoduino root with the usual AVR and Pico SDK build
+tools, Node.js, Python 3 and Protosim v1.0.8. The script writes the test
+ELFs and raw reference captures under `tools/out`. It never flashes a board.
+
+```sh
+bash tools/test_board_uart.sh avr rp2
+BOARD_PEER=0 BOARD_RATES=115200 bash tools/test_board_uart.sh rp2
+```
+
+Select `atmega2560`, `rp2040` or `rp2350` to build one target. Supply
+space-separated `BOARD_RATES` from 4800 to 1000000. In the filename,
+`p1` runs a UTF-8 scan on the second RP2 core, and `p0` uses one core.
+The foreground measures 32 rounds of length, validation and search at
+each of four byte alignments. Both cores scan the same bytes in place.
+The probe lives entirely under `tools` and adds no firmware dependency.
+
+| Target | Baud | Flash / RAM B | Longest event delay µs | Scan batch µs | TX waits |
+|---|---:|---:|---:|---:|---:|
+| ATmega2560 | 9600 | 14838 / 4056 | 1864 | 13260 | 11912 |
+| ATmega2560 | 115200 | 14838 / 4056 | 1880 | 13260 | 659 |
+| ATmega2560 | 1000000 | 14840 / 4056 | 2468 | 13260 | 2 |
+| RP2040 p1 | 9600 | 28488 / 5608 | 237 | 1328 | 99788 |
+| RP2040 p1 | 115200 | 28488 / 5608 | 237 | 1328 | 8027 |
+| RP2040 p1 | 1000000 | 28496 / 5608 | 238 | 1328 | 548 |
+| RP2350 p1 | 9600 | 27352 / 5252 | 142 | 996 | 152835 |
+| RP2350 p1 | 115200 | 27352 / 5252 | 142 | 996 | 12381 |
+| RP2350 p1 | 1000000 | 27360 / 5252 | 143 | 996 | 1082 |
+| RP2040 p0 | 115200 | 28264 / 5600 | 237 | 1327 | 8027 |
+| RP2350 p0 | 115200 | 27136 / 5244 | 142 | 995 | 12381 |
+
+All eleven simulated transcripts matched across Linux and Windows under
+isolated Wine. The second core completed work in every p1 run. The TX
+wait count measures retries in a continuously serviced loop. The largest
+observed AVR delay was at 1 Mbaud, despite only two waits. The simulator
+cannot establish a physical upper bound.
+
+### Capture a board
+
+Use the matching ELF and UART0 at the selected baud, 8N1 with no flow
+control. Use an adapter compatible with the board and rate. With pyserial
+installed, start the recorder and reset the board when it is listening.
+Opening some serial adapters can reset the board. The recorder sends no
+protocol bytes. Keep the raw file for the campaign evidence.
+
+```sh
+python3 tools/board_uart.py tools/out/board_uart-rp2040-115200-p1.bin \
+    --port /dev/ttyUSB0 --save tools/out/pico-115200.bin
+python3 tools/board_uart.py tools/out/board_uart-rp2040-115200-p1.bin \
+    --capture tools/out/pico-115200.bin
+```
+
+The [checker](../tools/board_uart.py) compares the terminal bytes and
+checks the frame order, declared rate, event counts and peer activity.
+Real timings may differ. It reports both timing deltas. A pseudo-terminal
+replay passed all eleven captures. Eight altered or incomplete recordings
+failed, including a changed cursor address and malformed UTF-8.
+
+**Next gate.** Record the board, clock, adapter and each measured delta.
+Repeat at all three rates and compare single-core and dual-core runs on
+RP2. Keep the original binary files separate from the references. Board
+timing and physical line rates remain unverified.
 
 ## 14 Deferred process errors
 

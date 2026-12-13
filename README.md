@@ -169,7 +169,7 @@ Most examples in this repository include a `.ino` file. These folders also defin
 | [**mcurses**](./docs/mcurses.md) | Lean terminal output driver — VT/ANSI escapes over an `ipc_pipe_t`. |
 | [**TUI**](./docs/tui.md) | Terminal layouts with damage tracking or optional UTF-8 screen diffs. |
 | [**Shell campaign**](./docs/shell-campaign.md) | Process arguments, configurable modules and shell checks. |
-| [**TUI Roadmap**](./docs/tui-roadmap.md) | Buffered rendering on Mega and RP2040, memory costs and remaining work. |
+| [**TUI Roadmap**](./docs/tui-roadmap.md) | Buffered rendering on Mega and RP2, memory costs and [UART timing comparisons](./docs/optimization-campaign.md#10-board-and-uart-comparison). |
 | [**ANSI Parser**](./docs/ansi.md) | Near-full ANSI/VT input parser (DEC VT500 state machine, key decoding). |
 
 ---
