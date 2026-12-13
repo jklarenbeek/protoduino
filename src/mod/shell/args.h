@@ -57,6 +57,7 @@ static inline bool shell_parse_args(process_args_t *a, char *text, size_t size,
       --size;
     }
     if (quote) return false;
+    while (*input == ' ') ++input; /* text may alias input */
     *text++ = 0;
     --size;
   }

@@ -84,6 +84,38 @@
 #ifndef SHELL_CONF_ARGS
 #define SHELL_CONF_ARGS 0
 #endif
+#ifndef SHELL_CONF_SETTINGS
+#define SHELL_CONF_SETTINGS 0
+#endif
+#if SHELL_CONF_SETTINGS && !SHELL_CONF_ARGS
+#error "SHELL_CONF_SETTINGS needs SHELL_CONF_ARGS"
+#endif
+#ifndef SHELL_CONF_HELP
+#define SHELL_CONF_HELP 0
+#endif
+#ifndef SHELL_CONF_PIPELINES
+#define SHELL_CONF_PIPELINES 0
+#endif
+#if SHELL_CONF_PIPELINES && (PROCESS_CONF_PIPELINES_MAX_STAGES < 2 || PROCESS_CONF_PIPELINES_MAX_STAGES > 254)
+#error "Set PROCESS_CONF_PIPELINES_MAX_STAGES to 2..254"
+#endif
+#if SHELL_CONF_PIPELINES && !SHELL_CONF_READONLY
+#define SHELL_CHAINS 1
+#define SHELL_SAY_CONNECT '|'
+#define SHELL_CHAIN_FIELDS struct process *stages[PROCESS_CONF_PIPELINES_MAX_STAGES]; uint8_t count, owned;
+#else
+#define SHELL_CHAINS 0
+#define SHELL_CHAIN_FIELDS
+#endif
+#ifndef SHELL_CONF_INSTANCES
+#define SHELL_CONF_INSTANCES 0
+#endif
+#ifndef SHELL_CONF_ALIAS
+#define SHELL_CONF_ALIAS 10
+#endif
+#if SHELL_CONF_INSTANCES && (!SHELL_CONF_ARGS || SHELL_CONF_ALIAS < 2 || SHELL_CONF_ALIAS > SHELL_CONF_LINE)
+#error "Named instances need SHELL_CONF_ARGS and 2..SHELL_CONF_LINE alias bytes"
+#endif
 #ifndef SHELL_CONF_ARG_BYTES
 #define SHELL_CONF_ARG_BYTES 24
 #endif
@@ -114,6 +146,9 @@
 typedef struct {
   process_args_t args;
   char text[SHELL_CONF_ARG_BYTES];
+#if SHELL_CONF_INSTANCES
+  char alias[SHELL_CONF_ALIAS];
+#endif
 } shell_slot_t;
 /* Check without side effects when p is NULL. Apply accepted values to a
  * freshly cleared instance before INIT, or during a live configuration. */
@@ -127,19 +162,32 @@ typedef struct shell_module {
   shell_slot_t *slot;
   shell_config_fn configure;
 #endif
+#if SHELL_CONF_HELP
+  const char *usage;
+#endif
 } shell_module_t;
 
 extern const shell_module_t shell_modules[];
 extern const uint8_t        shell_module_count;
 
 #define SHELL_MODULES_BEGIN const shell_module_t shell_modules[] CC_PROGMEM = {
-#if SHELL_CONF_ARGS
-#define SHELL_MODULE(name, instance) { &process_type_##name, &(instance).base, NULL, NULL },
-#define SHELL_MODULE_ARGS(name, instance, storage, config) \
-  { &process_type_##name, &(instance).base, &(storage), config },
+#if SHELL_CONF_HELP
+#define SHELL_USAGE(usage) , usage
 #else
-#define SHELL_MODULE(name, instance) { &process_type_##name, &(instance).base },
+#define SHELL_USAGE(usage)
 #endif
+#if SHELL_CONF_ARGS
+#define SHELL_CONFIG(slot, fn) , slot, fn
+#define SHELL_MODULE_ARGS_HELP(name, instance, storage, config, usage) \
+  { &process_type_##name, &(instance).base, &(storage), config SHELL_USAGE(usage) },
+#define SHELL_MODULE_ARGS(name, instance, storage, config) \
+  SHELL_MODULE_ARGS_HELP(name, instance, storage, config, NULL)
+#else
+#define SHELL_CONFIG(slot, fn)
+#endif
+#define SHELL_MODULE_HELP(name, instance, usage) \
+  { &process_type_##name, &(instance).base SHELL_CONFIG(NULL, NULL) SHELL_USAGE(usage) },
+#define SHELL_MODULE(name, instance) SHELL_MODULE_HELP(name, instance, NULL)
 #define SHELL_MODULES_END \
   }; \
   const uint8_t shell_module_count = sizeof(shell_modules) / sizeof(shell_modules[0]);
@@ -149,6 +197,7 @@ extern const uint8_t        shell_module_count;
 /* ------------------------------------------------------------------ */
 
 PROCESS_DEFINE(shell, "shell", 2,
+  SHELL_CHAIN_FIELDS
   char            line[SHELL_CONF_LINE]; /* the command                    */
   char            out[SHELL_CONF_LINE];  /* one line of the answer         */
   uint8_t         len;                   /* characters in line             */
@@ -161,10 +210,19 @@ PROCESS_DEFINE(shell, "shell", 2,
 );
 
 static const char shell_help[] CC_PROGMEM =
+#if SHELL_CONF_HELP
+  "help "
+#endif
 #if SHELL_CONF_READONLY
   "ps mods ipc log"
 #else
   "ps stop cont kill mods run ipc join unjoin write log"
+#if SHELL_CONF_SETTINGS
+  " set show"
+#endif
+#if SHELL_CHAINS
+  " |"
+#endif
 #if IPC_MESSAGES_ENABLED
   " sub unsub"
 #endif
@@ -228,12 +286,18 @@ static uint8_t shell_word(const process_shell_t *s, uint8_t n, const char **word
   return len;
 }
 
+#include "shell/instances.h"
+
 // the first letter of the command
 static uint8_t shell_first(const process_shell_t *s)
 {
   const char *word;
 
-  shell_word(s, 0, &word);
+  uint8_t n = shell_word(s, 0, &word);
+  /* Disabled extensions must never fall through to stop or log. */
+  if (n > 1 && *word == 's' && word[1] != 'u' &&
+      (n != 4 || strncmp_P(word, PSTR("stop"), 4))) return '!';
+  if (n > 1 && *word == 'l' && (n != 3 || strncmp_P(word, PSTR("log"), 3))) return '!';
   /* Even with messaging off, a subscription must never stop a process
    * or take its pipe away. Keep the existing s and u shortcuts. */
   if ((word[0] == 's' && word[1] == 'u') ||
@@ -249,7 +313,7 @@ static struct process *shell_process(const process_shell_t *s, uint8_t n)
   const char *word;
   uint8_t len = shell_word(s, n, &word);
 
-  return len ? process_lookup_n(word, len) : NULL;
+  return len ? shell_lookup(word, len) : NULL;
 }
 #endif
 
@@ -276,7 +340,7 @@ static const process_type_t *shell_module(uint8_t i, struct process **instance)
 
 static void shell_line_process(process_shell_t *s, const struct process *p)
 {
-  shell_text(s, p->name);
+  shell_name(s, p);
   while (s->n < 9)
     shell_put(s, ' ');
   shell_put(s, (char)pgm_read_byte(&shell_states[p->state]));
@@ -328,11 +392,11 @@ static void shell_line_ipc(process_shell_t *s, const struct process *p)
 
   if (reader == NULL || reader == p)
     return;
-  shell_text(s, p->name);
+  shell_name(s, p);
   shell_put(s, ' ');
   shell_put(s, '>');
   shell_put(s, ' ');
-  shell_text(s, reader->name);
+  shell_name(s, reader);
   shell_eol(s);
 }
 
@@ -342,9 +406,9 @@ static uint8_t shell_line_subscription(process_shell_t *s)
   ipc_policy_t policy;
   struct process *p = ipc_subscriber(s->it, s->i++, &policy);
   if (!p) return 0;
-  shell_text(s, s->it->name);
+  shell_name(s, s->it);
   shell_text(s, PSTR(" => "));
-  shell_text(s, p->name);
+  shell_name(s, p);
   switch (policy) {
 #if IPC_CONF_CHANNELS
     case IPC_ALL:    shell_text(s, PSTR(" all")); break;
@@ -363,7 +427,7 @@ static uint8_t shell_line_subscription(process_shell_t *s)
 
 static void shell_line_log(process_shell_t *s, const struct error_info *e)
 {
-  shell_text(s, e->source ? e->source->name : NULL);
+  shell_name(s, e->source);
   shell_put(s, ' ');
   shell_put(s, (char)('0' + e->severity));
   shell_put(s, ' ');
@@ -473,6 +537,13 @@ static uint8_t shell_command(process_shell_t *s, struct process *self, uint8_t c
   {
     if (p == self || p->type == PROCESS_TYPE_DEVICE)
       return 0;
+#if SHELL_CHAINS
+    if (p->has_pipein) {
+      for (struct process *w = process_next(NULL); w; w = process_next(w))
+        if (w->type != PROCESS_TYPE_DEVICE && w->has_pipeout && w->pipeout == p->pipein)
+          process_disconnect(w);
+    }
+#endif
     process_destroy(p);
     return 1;
   }
@@ -513,6 +584,11 @@ static uint8_t shell_command(process_shell_t *s, struct process *self, uint8_t c
 #define SHELL_SAY_HELP    'h'
 #define SHELL_SAY_LOADING 'g'  /* nothing: the loader has the line        */
 /* 'p' 'm' 'i' 'l': the lists, named after their commands */
+
+#include "shell/commands.h"
+#if SHELL_CHAINS
+#include "shell/pipeline.h"
+#endif
 
 // the next piece of the answer into s->out; nothing when there is none
 static void shell_more(process_shell_t *s)
@@ -570,6 +646,12 @@ static void shell_more(process_shell_t *s)
         s->list = list;
       }
     }
+#if SHELL_CONF_SETTINGS && !SHELL_CONF_READONLY
+    else if (list == SHELL_SAY_VALUES) {
+      for (const char *v = s->line; *v; ++v) shell_put(s, *v);
+      shell_eol(s);
+    }
+#endif
     else if (list == SHELL_SAY_HELP)
     {
       char c;
@@ -627,6 +709,10 @@ static void shell_key(process_shell_t *s, struct process *self)
     s->it = process_next(NULL);
     s->text = shell_help;
 
+#if SHELL_CHAINS
+    if (shell_chain_command(s)) return;
+#endif
+    if (shell_extended(s)) return;
     if (c == 0)
       s->list = SHELL_SAY_PROMPT; // an empty line
     else if (c == 'p' || c == 'm' || c == 'i' || c == 'l')
@@ -682,6 +768,14 @@ PROCESS_THREAD(shell, ev, data)
   while (1)
   {
     /* ---- whatever there is to say, a piece at a time ---- */
+#if SHELL_CHAINS
+    if (self->list == SHELL_SAY_CONNECT) {
+      process_poll(pt_process);
+      PROCESS_WAIT_EVENT();
+      shell_link(self);
+      continue;
+    }
+#endif
     shell_more(self);
     if (self->n > 0)
     {
@@ -708,6 +802,9 @@ PROCESS_THREAD(shell, ev, data)
   }
 
   PT_FINALLY(&pt_process->pt)
+#if SHELL_CHAINS
+  shell_unwind(self);
+#endif
 
   PROCESS_END();
 }

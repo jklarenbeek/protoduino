@@ -112,6 +112,10 @@ full to distinguish them from `stop` and `unjoin`.
 | `kill <name>` | End a process. |
 | `mods` | The modules that can be run: number, name, `+` when running. |
 | `run <id> [args]` | Start a module by number or optional name. See [shell arguments](shell-campaign.md). |
+| `run ticker fast 100` | Choose a free registered instance and name it `fast`. |
+| `ticker fast 100 \| upper \| serial:0` | Start a pipeline and connect the initialized stages. |
+| `show fast`, `set fast 250` | Read or replace a registered instance's arguments. |
+| `help ticker` | Print the module's usage. See [shell options](shell-campaign.md). |
 | `ipc` | Show pipes such as `ticker > blink` and message subscriptions such as `temp => log all`. |
 | `sub <a> <b> [mode]`, `unsub <a> <b>` | Add or remove one [message subscription](messages.md) from producer `a` to reader `b` when messaging is enabled. |
 | `join <a> <b>`, `unjoin <a>` | Connect the output of `a` to the input of `b`; take it away. |
@@ -623,8 +627,8 @@ to measure the added cost of each message transport.
 
 | System | Part | Flash B | Static RAM B |
 |--------|------|-------|-----|
-| `40-shell` with ticker, blink, upper and vcc | ATmega328P | 8,644 | 646 |
-| `41-shell-tiny85` with ticker, blink, vcc and two-pin serial | ATtiny85 | 5,852 | 275 |
+| `40-shell` with ticker, blink, upper and vcc | ATmega328P | 8,734 | 646 |
+| `41-shell-tiny85` with ticker, blink, vcc and two-pin serial | ATtiny85 | 6,250 | 275 |
 | `42-shell-loader` with ticker, blink, two slots and loader | ATmega328P | 8,716 | 1,066 |
 | `42-shell-loader` | ATmega2560 | 8,912 | 1,212 |
 | `43-monitor` with ticker, blink, vcc, upper and keeper | ATmega328P | 7,030 | 653 |

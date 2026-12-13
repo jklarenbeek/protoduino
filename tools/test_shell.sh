@@ -16,6 +16,12 @@ host() {
             echo "PASS launch names=$names args=$args"
         done
     done
+    for readonly_build in 0 1; do
+        "${CC:-cc}" "${flags[@]}" -DSHELL_CONF_READONLY=$readonly_build \
+            tools/tests/shell_lab.c src/sys/{process,ipc}.c -o "$tmp/lab"
+        "$tmp/lab"
+        echo "PASS shell lab readonly=$readonly_build"
+    done
 }
 
 board() {
@@ -37,6 +43,17 @@ board() {
         grep -q '^> OKkill ticker' "$tmp/lines" && grep -q '^> 1234$' "$tmp/lines" ||
         { cat "$tmp/out"; exit 1; }
     echo "PASS shell launch and byte delivery $chip"
+    demo=examples/5-systems/46-shell-lab/46-shell-lab.ino
+    "${build[@]}" "$demo"
+    "$sim" "tools/out/46-shell-lab-$chip.elf" "${args[@]}" --warp --run-ms 660 \
+        --uart0-in $'help ticker\rrun ticker slow 1000\rticker fast 100 | upper | serial:0\rshow fast\rset fast 250\rshow fast\rps\ripc\r' \
+        --uart0-baud 9600 --uart0-out "$tmp/lab-out" > "$tmp/log" 2>&1 || { tail "$tmp/log"; exit 1; }
+    tr -d '\r' < "$tmp/lab-out" > "$tmp/lines"
+    for line in 'ticker [@name] [ms 1..65535]' 100 250 'slow     W 3' 'fast     W 3' \
+                'fast > upper' 'upper > serial:0' '> 12'; do
+        grep -Fxq "$line" "$tmp/lines" || { cat "$tmp/lines"; exit 1; }
+    done
+    echo "PASS named pipeline, settings and help $chip"
 }
 
 for target in "${@:-host}"; do
