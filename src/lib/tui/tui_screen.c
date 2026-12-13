@@ -67,6 +67,9 @@ static void detach(tui_cell_t *row, uint8_t cols, uint8_t x, uint8_t w)
     if (x + w < cols && !row[x+w].utf8[0]) blank(&row[x+w], row[x+w].attr);
 }
 
+#if TUI_SCREEN_WIDTH_PROFILE != TUI_WIDTH_SCALAR
+#include "tui_glyph.h"
+#else
 /* Both layout and painting use this bounded walk. Only the current
  * scalar is decoded. Copy its original bytes directly to the final cell. */
 static uint8_t text_span(tui_cell_t *row, uint8_t cols, uint8_t x, uint8_t limit,
@@ -111,6 +114,8 @@ static uint8_t text_span(tui_cell_t *row, uint8_t cols, uint8_t x, uint8_t limit
     }
     return used;
 }
+
+#endif
 
 uint8_t tui_screen_width(const char *text, uint8_t bytes, bool in_flash)
 {
@@ -334,6 +339,10 @@ static tui_screen_result_t flush_row(tui_screen_t *s, mcurses_t *scr)
     refresh_ex(scr);
     return s->y == s->rows ? TUI_SCREEN_DONE : TUI_SCREEN_MORE;
 }
+
+#if TUI_CONF_CANVAS
+#include "tui_canvas_impl.h"
+#endif
 
 tui_screen_result_t tui_screen_step(tui_screen_t *s, tui_context_t *ctx, mcurses_t *scr)
 {

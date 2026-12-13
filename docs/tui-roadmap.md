@@ -11,9 +11,8 @@ terminal. Its proposed APIs and cost estimates remain design notes.
 Orders **01–04** passed their host and simulator checks. [Order 04](optimization-campaign.md#tui-04-idle-frames)
 reduced an unchanged buffered frame to 504 simulated µs on ATmega2560,
 59 on RP2040 and 38 on RP2350. All three still sent zero bytes.
-The next TUI work is [order 05](#5-implementation-tasks) for longer
-grapheme sequences and real terminal widths. Order 06 can proceed
-independently on a host.
+[Orders 05–07](#05-to-07-terminal-canvas-and-pointer-checks) passed the terminal,
+host and simulator checks. Order **08** needs physical UART captures.
 See [section 7](#7-compatibility) for the application interface.
 
 ---
@@ -290,9 +289,9 @@ flags (dirty, wide, continuation) make a cell of 4 bytes instead of 7:
 | 02 | 01 | Verified on host | Check wide cells, clipped and malformed UTF-8, bounded combining marks, style changes and overlap. Resume from a full ring and recover from a failed drain. |
 | 03 | 01–02 | Verified in simulation | Measure flash, static RAM, bytes per frame and longest render step. Compare both modes on a 40×12 screen. |
 | 04 | 03 | Verified in simulation | [Reduce idle time](optimization-campaign.md#tui-04-idle-frames). Check moved and removed elements, in-place UTF-8 edits and scroll contents. Retain the single-row budget and measure the longest step. |
-| 05 | 02 | Open | Evaluate extended grapheme sequences with terminal-specific widths and bounded storage. Test clipping and cursor positions on real terminals. |
-| 06 | 02 | Open | Evaluate an independent cell-editing API for clear, line drawing and scroll operations. Measure extra RAM against the scratch-row design. |
-| 07 | 06 | Open | Add optional SGR 1006 mouse reporting and hit testing. Compare a cell-to-element table with layout traversal. Charge no RAM to keyboard-only builds. |
+| 05 | 02 | Verified with Konsole and VTE | Evaluate extended grapheme sequences with terminal-specific widths and bounded storage. Test clipping and cursor positions on real terminals. |
+| 06 | 02 | Verified in simulation | Evaluate an independent cell-editing API for clear, line drawing and scroll operations. Measure extra RAM against the scratch-row design. |
+| 07 | 06 | Verified in simulation | Add optional SGR 1006 mouse reporting and hit testing. Compare a cell-to-element table with layout traversal. Charge no RAM to keyboard-only builds. |
 | 08 | 03 | Needs hardware | Compare simulator estimates against boards and UART captures at 9,600, 115,200 and 1,000,000 baud. Include scheduler latency under back-pressure. |
 
 The row compositor compares final cells directly, which prevents a parent
@@ -377,3 +376,37 @@ shows both builds.
 Removing that flag restores the damage renderer's original sizing rules.
 Use the normal render queue and `tui_render_frame` in that build. Runtime
 mode switching and independent cell editing remain outside the API.
+
+## 05 to 07 terminal canvas and pointer checks
+
+`bash tools/test_terminal_width.sh` runs Konsole and VTE on temporary
+X displays. Cursor reports and VTE widget positions check the actual
+[canvas output](tui.md#editable-cells-and-pointer-input) at clipping
+boundaries. Both measured one column for a decomposed é and two for 界
+and 🇳🇱. Konsole advanced two columns each for 👩‍💻, 👍🏽, ❤️, 1️⃣ and
+👨‍👩‍👧‍👦. VTE 0.84 measured 4, 4, 1, 1 and 8 respectively.
+
+`bash tools/test_tui.sh host avr rp2` checks the three policies at four
+and 28 bytes per glyph, mouse input through the ANSI parser, a full
+output ring, both scroll directions and unchanged-frame behavior. The
+existing eleven-frame comparisons and 19 Uno checks pass. The unchanged
+40×12 frame remains at 504 / 59 / 38 µs on Mega / RP2040 / RP2350.
+
+`bash tools/test_canvas.sh atmega328p atmega2560 rp2040 rp2350` compares
+the 10×3 example with four layout slots. Each entry is flash bytes /
+static RAM bytes / longest observed row step in µs. The canvas builds
+replace declarative painting, which allows the linker to omit that path.
+The last two columns include mouse support with direct traversal and
+12 bytes per glyph. The other builds use four bytes per glyph.
+
+| Target | Layout | Canvas | With mouse | With hit table | Konsole | VTE |
+|---|---:|---:|---:|---:|---:|---:|
+| ATmega328P | 7888 / 677 / 656 | 6364 / 825 / 540 | 6682 / 834 / 532 | 6790 / 864 / 536 | 7006 / 1406 / 644 | 6914 / 1406 / 644 |
+| ATmega2560 | 8116 / 677 / 664 | 6690 / 825 / 548 | 7008 / 834 / 544 | 7116 / 864 / 544 | 7332 / 1406 / 652 | 7240 / 1406 / 656 |
+| RP2040 | 17900 / 2100 / 71 | 15104 / 2288 / 57 | 15696 / 2296 / 57 | 15808 / 2328 / 57 | 16316 / 2856 / 72 | 16252 / 2856 / 72 |
+| RP2350 | 16540 / 1736 / 39 | 14048 / 1924 / 33 | 14552 / 1932 / 33 | 14616 / 1964 / 33 | 15212 / 2492 / 37 | 15004 / 2492 / 37 |
+
+For 128 lookups including result checks, direct traversal / table
+lookup took 2472 / 1988 µs on Uno, 2508 / 2016 on Mega, 122 / 54 on
+RP2040 and 71 / 22 on RP2350. Table setup added 40, 40, 4 and 3 µs
+respectively. Keep traversal for occasional clicks or changing layouts.

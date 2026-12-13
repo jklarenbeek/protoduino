@@ -1015,3 +1015,60 @@ Use `SANITIZE=1 bash tools/test_tui.sh host` for the host checks alone.
 ---
 
 *Protoduino TUI Library · Developer Reference · Damage Tracking and Optional Screen Diffs*
+
+## Editable cells and pointer input
+
+[29-tui-canvas](../examples/7-text-ui/29-tui-canvas/29-tui-canvas.ino)
+renders three rows and simulates a click on two overlapping controls.
+Build the whole sketch with `-DTUI_RENDER_MODE=TUI_RENDER_BUFFERED
+-DTUI_MAX_ELEMENTS=4 -DTUI_CONF_CANVAS=1 -DTUI_CONF_MOUSE=1`.
+The original layout renderer remains the default.
+
+### Choose a terminal width policy
+
+The default `TUI_SCREEN_WIDTH_PROFILE=TUI_WIDTH_SCALAR` is unchanged.
+For common emoji joined with U+200D, skin tones, keycaps and flags,
+select `TUI_WIDTH_KONSOLE` or `TUI_WIDTH_VTE`. These profiles follow
+[observed cursor advances](tui-roadmap.md#05-to-07-terminal-canvas-and-pointer-checks)
+on two terminal engines. They cover a bounded subset of grapheme sequences.
+They do not implement full Unicode segmentation. Each cell has
+`TUI_SCREEN_GLYPH_BYTES` bytes of storage, default four. Use 12 for the
+example's developer emoji or 28 for the family fixture. An overlong
+group becomes a one-column question mark in the optional profiles.
+An incomplete UTF-8 scalar or a glyph wider than the remaining space
+ends the span. Apply the same flags across all translation units.
+
+### Edit and present a canvas
+
+Enable `TUI_CONF_CANVAS` and give `tui_canvas_init` a separate
+`rows × cols` array of `tui_cell_t`. The usual `tui_screen_t` still owns
+its shadow and scratch row. `tui_canvas_clear` fills with styled spaces.
+`tui_canvas_line` draws between inclusive endpoints with a printable
+ASCII pen and refuses out-of-bounds endpoints. `tui_canvas_text` accepts
+bounded RAM or flash spans and returns columns written. Overwriting one
+half of a wide glyph clears its other half. `tui_canvas_scroll` moves
+complete rows up for positive distances and down for negative ones.
+
+Call `tui_canvas_step` once per turn until `TUI_SCREEN_DONE`. For
+`TUI_SCREEN_WAIT_TX` resume after the pipe drains. Keep the canvas stable
+during a frame. Finish the frame or invalidate the screen before switching
+between a canvas and the declarative layout. Full-grid clear and scroll
+are synchronous. Limit the editable grid to a size that fits your turn
+budget. A 40×12 grid of six-byte cells adds 2880 bytes plus its descriptor.
+
+### Mouse input
+
+`TUI_CONF_MOUSE=1` also works with damage rendering. Use
+`tui_mouse_reporting(tx, true, drag)` between frames and pass false when
+leaving. Reserve 16 free bytes or retry later. The helper enables
+[xterm SGR 1006](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html)
+and normal or button-motion tracking. In the ANSI parser's `on_csi`
+callback, pass the descriptor to `tui_mouse_decode` before key handling.
+Read the zero-based coordinates, raw button and modifier bits in `code`,
+and `released`. Unrecognized reports leave the destination untouched.
+
+Use `tui_hit_test(ctx, x, y)` to return the last visible focusable element
+covering the cell, or `TUI_INDEX_NONE`. For frequent lookups, fill a
+caller-owned table with `tui_hit_row` once per row after each layout
+change. Validate coordinates before indexing. The table costs one byte
+per cell. Neither method adds fields to keyboard-only layouts.

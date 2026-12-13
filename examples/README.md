@@ -133,6 +133,7 @@ Terminal output and input, independent of tracks 4 to 6.
 | `26-rune-conformance` | The Unicode tables, checked on the part. |
 | [`27-regex`](7-text-ui/27-regex) | Run a flash pattern, feed one byte at a time and optionally compile in RAM. Build with `-DREGEX_CONF_ENABLED=1`. |
 | [`28-regex-backtrack`](7-text-ui/28-regex-backtrack) | Compare two UTF-8 fields with `\1`. Build with `-DREGEX_CONF_ENABLED=1 -DREGEX_CONF_BACKTRACK=1`. |
+| [`29-tui-canvas`](7-text-ui/29-tui-canvas) | [Draw cells, scroll and locate a mouse click](../docs/tui.md#editable-cells-and-pointer-input) on a 10×3 grid. |
 
 ## Building outside the Arduino IDE
 

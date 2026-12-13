@@ -11,6 +11,17 @@
 extern "C" {
 #endif
 
+/* Measured terminal profiles. The default retains the scalar renderer. */
+#define TUI_WIDTH_SCALAR 0
+#define TUI_WIDTH_KONSOLE 1
+#define TUI_WIDTH_VTE 2
+#ifndef TUI_SCREEN_WIDTH_PROFILE
+#define TUI_SCREEN_WIDTH_PROFILE TUI_WIDTH_SCALAR
+#endif
+#if TUI_SCREEN_WIDTH_PROFILE < 0 || TUI_SCREEN_WIDTH_PROFILE > TUI_WIDTH_VTE
+#error "Unsupported TUI_SCREEN_WIDTH_PROFILE"
+#endif
+
 /* Room for one UTF-8 scalar plus combining marks that fit. Increase
  * across the whole build for longer sequences. */
 #ifndef TUI_SCREEN_GLYPH_BYTES
@@ -50,6 +61,25 @@ typedef enum {
     TUI_SCREEN_MORE = 1,
     TUI_SCREEN_WAIT_TX = 2
 } tui_screen_result_t;
+
+#ifndef TUI_CONF_CANVAS
+#define TUI_CONF_CANVAS 0
+#endif
+#if TUI_CONF_CANVAS
+/* A second, independently editable grid. Never alias the screen shadow. */
+typedef struct {
+    tui_cell_t *cells;
+    uint8_t rows, cols;
+} tui_canvas_t;
+CC_EXTERN bool tui_canvas_init(tui_canvas_t *, tui_cell_t *, size_t, uint8_t rows, uint8_t cols);
+CC_EXTERN void tui_canvas_clear(tui_canvas_t *, uint16_t attr);
+CC_EXTERN uint8_t tui_canvas_text(tui_canvas_t *, uint8_t x, uint8_t y,
+                                  const char *text, uint8_t bytes, bool flash, uint16_t attr);
+CC_EXTERN bool tui_canvas_line(tui_canvas_t *, uint8_t x, uint8_t y, uint8_t x2, uint8_t y2,
+                               char pen, uint16_t attr);
+CC_EXTERN void tui_canvas_scroll(tui_canvas_t *, int16_t rows, uint16_t attr);
+CC_EXTERN tui_screen_result_t tui_canvas_step(tui_screen_t *, const tui_canvas_t *, mcurses_t *);
+#endif
 
 /* Count is in cells. Initialization forces a complete first paint. */
 CC_EXTERN bool tui_screen_init(tui_screen_t *screen, tui_cell_t *cells, size_t count,

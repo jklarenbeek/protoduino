@@ -14,6 +14,12 @@
 
 #include "tui_layout.h"
 #include "tui_render.h"
+#ifndef TUI_CONF_MOUSE
+#define TUI_CONF_MOUSE 0
+#endif
+#if TUI_CONF_MOUSE
+#  include "tui_mouse.h"
+#endif
 #include "tui_scroll.h"
 #if TUI_RENDER_MODE == TUI_RENDER_BUFFERED
 #  include "tui_screen.h"

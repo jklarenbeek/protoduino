@@ -20,6 +20,17 @@ for reuse in 0 1; do
     done
 done
 
+for mode in 0 1 2; do
+    for glyph in 4 28; do
+        "${CC:-cc}" "${flags[@]}" -DTUI_CONF_CANVAS=1 -DTUI_CONF_MOUSE=1 \
+            -DTUI_SCREEN_WIDTH_PROFILE="$mode" -DTUI_SCREEN_GLYPH_BYTES="$glyph" \
+            tools/tests/tui_extra.c src/lib/tui/{tui_layout,tui_scroll,tui_screen}.c \
+            src/lib/text/{utf8,rune16,rune32,mcurses,ansi}.c src/sys/ipc.c -o "$tmp/extra"
+        "$tmp/extra"
+        echo "PASS width profile=$mode glyph=$glyph canvas and mouse"
+    done
+done
+
 sim="${PROTOSIM:-../protosim/bin/protosim}"
 out=tools/out
 demo=examples/7-text-ui/22-tui-render/22-tui-render.ino
