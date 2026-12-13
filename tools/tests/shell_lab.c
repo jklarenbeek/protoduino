@@ -11,6 +11,19 @@ static struct process device;
 #define SHELL_CONF_SETTINGS 1
 #define SHELL_CONF_PIPELINES 1
 #define SHELL_CONF_HELP 1
+#if SHELL_CONF_STORAGE
+static uint8_t nv[256];
+static bool ready = true;
+static int operations;
+#define SHELL_CONF_EEPROM_AT 8
+#define SHELL_CONF_PRESETS 2
+#define SHELL_CONF_STORE_READY() ready
+#define SHELL_CONF_STORE_READ(at) (++operations, nv[(at)])
+#define SHELL_CONF_STORE_WRITE(at, byte) (++operations, nv[(at)] = (byte))
+#endif
+#if SHELL_CONF_SCRIPTING
+#define SHELL_CONF_SCRIPT "set fast 7 x\ninvalid\nkill fast\n"
+#endif
 #include <mod/shell.h>
 
 PROCESS_DEFINE(source, "source", 3, uint16_t value;);
@@ -84,9 +97,66 @@ static void response(const char *expected)
   }
   assert(!*expected);
 }
+#ifdef SHELL_SAY_NV
+static void finish_nv(void)
+{
+  unsigned timeout = 300;
+  while (sh.list == SHELL_SAY_NV) {
+    operations = 0;
+    assert(timeout--);
+    shell_nv_step(&sh);
+    assert(operations == 1);
+  }
+  assert(sh.list == SHELL_SAY_OK);
+}
+
+static void test_storage(void)
+{
+  memset(nv, 255, sizeof(nv));
+  assert(cmd("save fast 2") == SHELL_SAY_NO);
+  assert(cmd("load 1") == SHELL_SAY_NV);
+  while (sh.list == SHELL_SAY_NV) shell_nv_step(&sh);
+  assert(sh.list == SHELL_SAY_NO);
+  assert(cmd("save fast") == SHELL_SAY_NV);
+  ready = false;
+  operations = 0;
+  shell_nv_step(&sh);
+  assert(!operations && sh.nv.pos == 0);
+  ready = true;
+  finish_nv();
+  uint8_t old[sizeof(nv)];
+  memcpy(old, nv, sizeof(nv));
+  for (int stop = 0; stop <= 4 * SHELL_NV_BYTES + 1; ++stop) {
+    memcpy(nv, old, sizeof(nv));
+    assert(cmd("set fast 77 '21°C x'") == SHELL_SAY_OK);
+    assert(cmd("save fast") == SHELL_SAY_NV);
+    for (int i = 0; i < stop; ++i) shell_nv_step(&sh);
+    memset(&sh, 0, sizeof(sh));
+    assert(cmd("load") == SHELL_SAY_NV);
+    finish_nv();
+    assert((a.value == 1 && !strcmp(left.args.argv[1], "a|b")) ||
+           (a.value == 77 && !strcmp(left.args.argv[1], "21°C x")));
+  }
+  assert(a.value == 77);
+  nv[SHELL_CONF_EEPROM_AT + SHELL_NV_BYTES + 16] ^= 1;
+  assert(cmd("load") == SHELL_SAY_NV);
+  finish_nv();
+  assert(a.value == 1 && !strcmp(left.args.argv[1], "a|b"));
+  assert(cmd("kill fast") == SHELL_SAY_OK);
+  pump();
+  assert(cmd("load") == SHELL_SAY_NV);
+  finish_nv();
+  pump();
+  assert(shell_lookup("fast", 4) == &a.base && a.value == 1);
+}
+#endif
 int main(void)
 {
   process_init(NULL);
+#if SHELL_CONF_HISTORY
+  static shell_history_t h;
+  sh.history = &h;
+#endif
   assert(cmd("help source") == SHELL_SAY_HELP);
   response(usage);
   assert(cmd("help 1") == SHELL_SAY_HELP);
@@ -107,6 +177,37 @@ int main(void)
   assert(cmd("run source next 3 y") == SHELL_SAY_NO);
   pump();
   assert(a.value == 1 && b.value == 2);
+#ifdef SHELL_SAY_NV
+  test_storage();
+#endif
+#if SHELL_SCRIPTS
+  assert(cmd("script") == SHELL_SAY_PROMPT);
+  shell_script_step(&sh);
+  assert(sh.list == SHELL_SAY_OK && a.value == 7 && sh.script);
+  shell_script_step(&sh);
+  assert(sh.list == SHELL_SAY_NO && !sh.script && a.base.state == PROCESS_STATE_CALLED);
+  sh.script = "script\nkill fast\n";
+  shell_script_step(&sh);
+  assert(sh.list == SHELL_SAY_NO && !sh.script);
+  assert(cmd("set fast 1 'a|b'") == SHELL_SAY_OK);
+#endif
+#if SHELL_CONF_HISTORY && SHELL_CONF_COMPLETION
+  sh.history = &h;
+  assert(cmd("he\t sour\t") == SHELL_SAY_HELP);
+  response(usage);
+  assert(cmd("set fast 6 'a🙂b'\033[D\033[D\177") == SHELL_SAY_OK);
+  assert(!strcmp(left.args.argv[1], "ab"));
+  assert(cmd("\033[A\033[D\033[Dø") == SHELL_SAY_OK);
+  assert(!strcmp(left.args.argv[1], "aøb"));
+  assert(cmd("\033[A\033[D\033[D\033[D\033[3~") == SHELL_SAY_OK);
+  assert(!strcmp(left.args.argv[1], "ab"));
+  assert(cmd("show fast\033[A\033[B") == SHELL_SAY_VALUES);
+  response("6 ab\r\n");
+  assert(cmd("set fast 3 \xf0\x9f") == SHELL_SAY_NO);
+  assert(cmd("set fast 3 \xc0\x80") == SHELL_SAY_NO);
+  assert(a.value == 6);
+  assert(cmd("set fast 1 'a|b'") == SHELL_SAY_OK);
+#endif
   assert(cmd("kill source") == SHELL_SAY_NO);
   assert(cmd("stop slow") == SHELL_SAY_OK);
   assert(cmd("set slow 1000 x") == SHELL_SAY_NO);

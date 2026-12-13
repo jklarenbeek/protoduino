@@ -35,6 +35,23 @@
 #ifndef SHELL_CONF_SETTINGS
 #define SHELL_CONF_SETTINGS SHELL_CONF_ARGS
 #endif
+#if defined(__AVR__) && !defined(SHELL_CONF_STORAGE)
+#define SHELL_CONF_STORAGE SHELL_CONF_SETTINGS
+#define SHELL_CONF_EEPROM_AT 64
+#define SHELL_CONF_PRESETS 2
+#endif
+#ifndef SHELL_CONF_SCRIPTING
+#define SHELL_CONF_SCRIPTING SHELL_CONF_INSTANCES
+#endif
+#ifndef SHELL_CONF_SCRIPT
+#define SHELL_CONF_SCRIPT "run ticker demo 1000\nset demo 500\nshow demo\n"
+#endif
+#ifndef SHELL_CONF_HISTORY
+#define SHELL_CONF_HISTORY 2
+#endif
+#ifndef SHELL_CONF_COMPLETION
+#define SHELL_CONF_COMPLETION 1
+#endif
 #define TICKER_CONF_RUNTIME SHELL_CONF_ARGS
 #include <mod/ticker.h>
 #include <mod/upper.h>
@@ -44,6 +61,9 @@
 #include <mod/shell/bindings.h>
 
 PROCESS_INSTANCE(shell, console);
+#if SHELL_CONF_HISTORY
+static shell_history_t history;
+#endif
 PROCESS_INSTANCE(ticker, a);
 PROCESS_INSTANCE(ticker, b);
 PROCESS_INSTANCE(upper, upper_filter);
@@ -78,6 +98,9 @@ void setup(void)
   process_new(&process_type_serial_process0, &serial_process0_proc);
   serial_process0_proc.baud = 115200;
   process_new(&process_type_shell, &console);
+#if SHELL_CONF_HISTORY
+  console.history = &history;
+#endif
 }
 
 void loop(void) { process_loop(); }

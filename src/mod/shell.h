@@ -90,6 +90,26 @@
 #if SHELL_CONF_SETTINGS && !SHELL_CONF_ARGS
 #error "SHELL_CONF_SETTINGS needs SHELL_CONF_ARGS"
 #endif
+#include "shell/presets.h"
+#include "shell/edit.h"
+#ifndef SHELL_CONF_SCRIPTING
+#define SHELL_CONF_SCRIPTING 0
+#endif
+#ifndef SHELL_CONF_AUTOSTART
+#define SHELL_CONF_AUTOSTART 0
+#endif
+#if SHELL_CONF_SCRIPTING && !SHELL_CONF_READONLY
+#define SHELL_SCRIPTS 1
+#define SHELL_SCRIPT_FIELDS const char *script; struct process *pending;
+#ifdef SHELL_CONF_SCRIPT
+static const char shell_script[] CC_PROGMEM = SHELL_CONF_SCRIPT;
+#elif SHELL_CONF_AUTOSTART
+#error "Provide SHELL_CONF_SCRIPT to start a script at boot"
+#endif
+#else
+#define SHELL_SCRIPTS 0
+#define SHELL_SCRIPT_FIELDS
+#endif
 #ifndef SHELL_CONF_HELP
 #define SHELL_CONF_HELP 0
 #endif
@@ -198,6 +218,9 @@ extern const uint8_t        shell_module_count;
 
 PROCESS_DEFINE(shell, "shell", 2,
   SHELL_CHAIN_FIELDS
+  SHELL_NV_FIELDS
+  SHELL_SCRIPT_FIELDS
+  SHELL_EDIT_FIELDS
   char            line[SHELL_CONF_LINE]; /* the command                    */
   char            out[SHELL_CONF_LINE];  /* one line of the answer         */
   uint8_t         len;                   /* characters in line             */
@@ -219,6 +242,12 @@ static const char shell_help[] CC_PROGMEM =
   "ps stop cont kill mods run ipc join unjoin write log"
 #if SHELL_CONF_SETTINGS
   " set show"
+#ifdef SHELL_SAY_NV
+  " save load"
+#endif
+#endif
+#if SHELL_SCRIPTS && defined(SHELL_CONF_SCRIPT)
+  " script"
 #endif
 #if SHELL_CHAINS
   " |"
@@ -294,6 +323,18 @@ static uint8_t shell_first(const process_shell_t *s)
   const char *word;
 
   uint8_t n = shell_word(s, 0, &word);
+#if SHELL_SCRIPTS
+  if (n > 1) {
+    const char *names = shell_help;
+    while (pgm_read_byte(names) > ' ') {
+      const char *first = names;
+      while (pgm_read_byte(names) > ' ') ++names;
+      if (names - first == n && !strncmp_P(word, first, n)) break;
+      if (pgm_read_byte(names) != ' ') return '!';
+      ++names;
+    }
+  }
+#endif
   /* Disabled extensions must never fall through to stop or log. */
   if (n > 1 && *word == 's' && word[1] != 'u' &&
       (n != 4 || strncmp_P(word, PSTR("stop"), 4))) return '!';
@@ -464,7 +505,19 @@ static uint8_t shell_command(process_shell_t *s, struct process *self, uint8_t c
     const char *args;
     shell_word(s, 2, &args);
     if (!shell_id(word, len, &number)) return 0;
-    if (cmd == 'r') return shell_launch(number, args);
+    if (cmd == 'r') {
+      if (!shell_launch(number, args)) return 0;
+#if SHELL_SCRIPTS
+      if (s->script) {
+#if SHELL_SLOTS
+        if (number < SHELL_SLOTS) s->pending = module_process(number);
+        else
+#endif
+        shell_module(number - SHELL_SLOTS, &s->pending);
+      }
+#endif
+      return 1;
+    }
     if (*args) return 0;
 #if SHELL_SLOTS && SHELL_LOADER
     struct process *instance;
@@ -545,6 +598,9 @@ static uint8_t shell_command(process_shell_t *s, struct process *self, uint8_t c
     }
 #endif
     process_destroy(p);
+#if SHELL_SCRIPTS
+    if (s->script) s->pending = p;
+#endif
     return 1;
   }
   if (cmd == 'w')
@@ -586,6 +642,9 @@ static uint8_t shell_command(process_shell_t *s, struct process *self, uint8_t c
 /* 'p' 'm' 'i' 'l': the lists, named after their commands */
 
 #include "shell/commands.h"
+#if SHELL_CONF_EDIT
+#include "shell/editor.h"
+#endif
 #if SHELL_CHAINS
 #include "shell/pipeline.h"
 #endif
@@ -596,9 +655,22 @@ static void shell_more(process_shell_t *s)
   while (s->n == 0 && s->list != SHELL_SAY_NOTHING && s->list != SHELL_SAY_LOADING)
   {
     uint8_t list = s->list;
+#if SHELL_SCRIPTS
+    if (list == SHELL_SAY_NO) s->script = NULL;
+    if (list == SHELL_SAY_PROMPT && s->script) {
+      s->list = SHELL_SAY_NOTHING;
+      return;
+    }
+#endif
 
     s->list = SHELL_SAY_PROMPT; // what follows, unless the list goes on
 
+#if SHELL_CONF_EDIT && SHELL_CONF_ECHO
+    if (list == 'E' || list == 'K' || list == 'R') {
+      shell_redraw(s, list);
+      continue;
+    }
+#endif
     if (list == 'p' || list == 'i')
     {
       if (s->it != NULL)
@@ -693,6 +765,10 @@ static void shell_key(process_shell_t *s, struct process *self)
 
   if (c == '\r' || c == '\n')
   {
+#if SHELL_CONF_EDIT
+    if (s->input.need || s->escape) s->len = UINT8_MAX;
+    s->input.need = s->escape = s->cursor = 0;
+#endif
     if (s->len == UINT8_MAX) {
       s->len = 0;
       shell_eol(s);
@@ -700,6 +776,12 @@ static void shell_key(process_shell_t *s, struct process *self)
       return;
     }
     s->line[s->len] = 0;
+#if SHELL_CONF_HISTORY
+#if SHELL_SCRIPTS
+    if (!s->script)
+#endif
+    shell_remember(s);
+#endif
     s->len = 0;
     shell_eol(s);
 
@@ -711,6 +793,12 @@ static void shell_key(process_shell_t *s, struct process *self)
 
 #if SHELL_CHAINS
     if (shell_chain_command(s)) return;
+#endif
+#if SHELL_SCRIPTS
+    if (s->script && (c == 'g' || c == 'd')) {
+      s->list = SHELL_SAY_NO; /* loader needs an interactive transfer */
+      return;
+    }
 #endif
     if (shell_extended(s)) return;
     if (c == 0)
@@ -736,10 +824,15 @@ static void shell_key(process_shell_t *s, struct process *self)
 
   /* Discard an invalid line through its terminator. Never execute a prefix. */
   if (s->len == UINT8_MAX) return;
+#if SHELL_CONF_EDIT
+  shell_edit(s, c);
+#else
   if (c == 8 || c == 127)
   {
-    if (s->len > 0)
-      s->len--;
+    if (s->len > 0) {
+      --s->len;
+      while (s->len && (s->line[s->len] & 0xc0) == 0x80) --s->len;
+    }
   }
   else if (c && s->len < sizeof(s->line) - 1)
   {
@@ -749,7 +842,36 @@ static void shell_key(process_shell_t *s, struct process *self)
 #if SHELL_CONF_ECHO
   shell_put(s, (char)c);
 #endif
+#endif
 }
+
+#if SHELL_SCRIPTS
+/* Run flash text directly. Each activation consumes at most one bounded
+ * line. The interactive path handles validation and any pending output. */
+static void shell_script_step(process_shell_t *s)
+{
+  uint8_t c;
+  if (s->pending && (s->pending->state == PROCESS_STATE_INIT ||
+                     s->pending->state == PROCESS_STATE_EXITING)) return;
+  s->pending = NULL;
+  while ((c = pgm_read_byte(s->script)) != 0 && c != '\n') {
+    ++s->script;
+    if (c == '\r' && pgm_read_byte(s->script) == '\n') continue;
+    if (s->len == sizeof(s->line) - 1 || c < ' ') {
+      s->len = UINT8_MAX;
+      break;
+    }
+    s->line[s->len++] = (char)c;
+  }
+  if (c == '\n') ++s->script;
+  s->byte = '\r';
+  shell_key(s, &s->base);
+  if (!pgm_read_byte(s->script) || s->list == SHELL_SAY_NO) {
+    s->script = NULL;
+    s->pending = NULL;
+  }
+}
+#endif
 
 PROCESS_THREAD(shell, ev, data)
 {
@@ -764,10 +886,21 @@ PROCESS_THREAD(shell, ev, data)
   process_connect(SHELL_CONF_DEVICE, pt_process);
   process_connect(pt_process, SHELL_CONF_DEVICE);
   self->list = SHELL_SAY_PROMPT;
+#if SHELL_SCRIPTS && SHELL_CONF_AUTOSTART
+  self->script = shell_script;
+#endif
 
   while (1)
   {
     /* ---- whatever there is to say, a piece at a time ---- */
+#ifdef SHELL_SAY_NV
+    if (self->list == SHELL_SAY_NV) {
+      if (SHELL_CONF_STORE_READY()) process_poll(pt_process);
+      PROCESS_WAIT_EVENT();
+      shell_nv_step(self);
+      continue;
+    }
+#endif
 #if SHELL_CHAINS
     if (self->list == SHELL_SAY_CONNECT) {
       process_poll(pt_process);
@@ -795,6 +928,14 @@ PROCESS_THREAD(shell, ev, data)
     }
 #endif
 
+#if SHELL_SCRIPTS
+    if (self->script) {
+      process_poll(pt_process);
+      PROCESS_WAIT_EVENT();
+      shell_script_step(self);
+      continue;
+    }
+#endif
     /* ---- nothing: the next character of a line ---- */
     PROCESS_WAIT_UNTIL(ipc_pipe_available(PROCESS_PIPEIN()) > 0);
     ipc_pipe_read(PROCESS_PIPEIN(), &self->byte, 1);

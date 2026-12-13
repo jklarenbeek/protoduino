@@ -77,11 +77,32 @@ static const char *shell_usage(const char *word, uint8_t n)
 }
 #endif
 
+#ifdef SHELL_SAY_NV
+#include "storage.h"
+#endif
+
 static inline bool shell_extended(process_shell_t *s)
 {
   const char *word;
   uint8_t n = shell_word(s, 0, &word);
   (void)n;
+#if SHELL_SCRIPTS && defined(SHELL_CONF_SCRIPT)
+  if (SHELL_MATCH(word, n, "script")) {
+    if (s->script || shell_word(s, 1, &word)) s->list = SHELL_SAY_NO;
+    else {
+      s->script = shell_script;
+      s->list = SHELL_SAY_PROMPT;
+    }
+    return true;
+  }
+#endif
+#ifdef SHELL_SAY_NV
+  bool save = SHELL_MATCH(word, n, "save");
+  if (save || SHELL_MATCH(word, n, "load")) {
+    s->list = shell_preset(s, save) ? SHELL_SAY_NV : SHELL_SAY_NO;
+    return true;
+  }
+#endif
 #if SHELL_CONF_HELP
   if (SHELL_MATCH(word, n, "help") && (n = shell_word(s, 1, &word))) {
     s->text = shell_usage(word, n);

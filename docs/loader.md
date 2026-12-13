@@ -116,6 +116,8 @@ full to distinguish them from `stop` and `unjoin`.
 | `ticker fast 100 \| upper \| serial:0` | Start a pipeline and connect the initialized stages. |
 | `show fast`, `set fast 250` | Read or replace a registered instance's arguments. |
 | `help ticker` | Print the module's usage. See [shell options](shell-campaign.md). |
+| `save fast [n]`, `load [n]` | Save an instance configuration to preset n or restore it. The default preset is 0. |
+| `script` | Run the sketch's flash script. |
 | `ipc` | Show pipes such as `ticker > blink` and message subscriptions such as `temp => log all`. |
 | `sub <a> <b> [mode]`, `unsub <a> <b>` | Add or remove one [message subscription](messages.md) from producer `a` to reader `b` when messaging is enabled. |
 | `join <a> <b>`, `unjoin <a>` | Connect the output of `a` to the input of `b`; take it away. |
@@ -627,12 +629,12 @@ to measure the added cost of each message transport.
 
 | System | Part | Flash B | Static RAM B |
 |--------|------|-------|-----|
-| `40-shell` with ticker, blink, upper and vcc | ATmega328P | 8,734 | 646 |
-| `41-shell-tiny85` with ticker, blink, vcc and two-pin serial | ATtiny85 | 6,250 | 275 |
-| `42-shell-loader` with ticker, blink, two slots and loader | ATmega328P | 8,716 | 1,066 |
-| `42-shell-loader` | ATmega2560 | 8,912 | 1,212 |
+| `40-shell` with ticker, blink, upper and vcc | ATmega328P | 8,762 | 646 |
+| `41-shell-tiny85` with ticker, blink, vcc and two-pin serial | ATtiny85 | 6,274 | 275 |
+| `42-shell-loader` with ticker, blink, two slots and loader | ATmega328P | 9,162 | 1,066 |
+| `42-shell-loader` | ATmega2560 | 9,356 | 1,212 |
 | `43-monitor` with ticker, blink, vcc, upper and keeper | ATmega328P | 7,030 | 653 |
-| `45-messages` with one shared channel and two subscribers | ATmega328P | 8,878 | 643 |
+| `45-messages` with one shared channel and two subscribers | ATmega328P | 9,294 | 643 |
 | `50-port` at level 4 with ticker, blink, two slots and two-pin serial | ATtiny85 | 5,120 | 298 |
 | `54-notify` with two direct routes and no shell | ATtiny25 | 1,836 | 70 |
 
@@ -674,5 +676,5 @@ against the slot boundary before loading modules.
   its modules have to be built and sent again.
 - `del` takes a module out of the module table and ends its process. The flash
   of the slot is left as it is until the next module arrives.
-- The shell reads one character per turn and has no history or editing beyond
-  backspace.
+- The default line editor supports backspace. See [shell features](shell-campaign.md)
+  for optional history, cursor editing, completion, startup scripts and EEPROM presets.

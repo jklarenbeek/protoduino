@@ -2,8 +2,8 @@
 
 ## Router
 
-Finish the numbered orders in sequence, then return to the [library campaign](library-campaign.md)
-and [TUI roadmap](tui-roadmap.md). Keep the numeric shell, loader and read-only
+SH01–SH10 passed on host and in simulation. Continue with **06** of the
+[library campaign](library-campaign.md) and the [TUI roadmap](tui-roadmap.md). Keep the numeric shell, loader and read-only
 monitor usable without the optional features. Exercise each change through the
 scheduler, host tests and simulated UARTs. Physical devices have a separate gate.
 
@@ -16,9 +16,9 @@ scheduler, host tests and simulated UARTs. Physical devices have a separate gate
 | SH05 | SH04 | Verified in simulation | Launch a pipeline, wait for initialization and unwind failures without disturbing existing processes. |
 | SH06 | SH05 | Verified in simulation | Inspect and validate live updates without losing a working configuration. |
 | SH07 | SH06 | Verified in simulation | Stream per-module usage and limits from flash. |
-| SH08 | SH07 | Next | Persist a configuration, detect corrupt data and survive interrupted saves. |
-| SH09 | SH08 | Pending | Run bounded startup and manual scripts, yield between commands and stop on error. |
-| SH10 | SH09 | Pending | Opt into history, line editing and completion. Preserve UTF-8 boundaries. |
+| SH08 | SH07 | Verified in simulation | Persist a configuration, detect corrupt data and survive interrupted saves. |
+| SH09 | SH08 | Verified in simulation | Run bounded startup and manual scripts, yield between commands and stop on error. |
+| SH10 | SH09 | Verified in simulation | Opt into history, line editing and completion. Preserve UTF-8 boundaries. |
 
 ## SH01–SH03 · Starting processes
 
@@ -134,3 +134,86 @@ string longer than the output buffer. SH07 uses the following bytes.
 | RP2350 | 15972 / 2020 | 20140 / 2336 |
 
 `41-shell-tiny85` still uses 275 bytes of static RAM and 6250 bytes of flash.
+
+## SH08 · Recoverable presets
+
+In the AVR lab, enter `run ticker fast 1234`, `save fast 1` and wait for
+`ok`. Cycle power, enter `load 1`, then `show fast`. The answer is
+`1234`. Loading into an active slot requires the same instance name and
+an update callback. A free slot starts through the usual validation path.
+The preset stores one registration index, alias and argument vector.
+Rebuild connections with a script.
+
+* Enable `SHELL_CONF_STORAGE` and `SHELL_CONF_SETTINGS`. Choose a dedicated
+  `SHELL_CONF_EEPROM_AT` range and one console to own it. The lab reserves
+  bytes 64–307 on AVR. The default preset count is one. The lab sets
+  `SHELL_CONF_PRESETS` to two. Each preset uses
+  `2 × (SHELL_CONF_LINE + 5)` bytes. Leave room for application settings
+  and loader metadata. Set `SHELL_CONF_SCHEMA` to a new byte value when
+  reordering registrations or changing their argument contracts.
+* The two copies carry a generation, CRC-8 and commit marker. The shell
+  scans, writes and verifies at most one byte per activation. The host test
+  interrupts all 246 boundaries of a 56-byte-line save, checks both old
+  and new payloads, corrupts the newest record and tests a busy device.
+  Both simulated AVRs also retain preset 1 across a power cycle.
+* Other boards may supply `SHELL_CONF_STORE_READY()`,
+  `SHELL_CONF_STORE_READ(address)` and `SHELL_CONF_STORE_WRITE(address, byte)`
+  for nonblocking byte-addressable storage. RP2 builds leave storage off
+  until such a backend is selected.
+
+## SH09 · Startup and manual scripts
+
+Set `SHELL_CONF_SCRIPTING=1` and provide a newline-separated
+`SHELL_CONF_SCRIPT` string before including the shell. The lab command
+`script` runs the following flash text. Build with `SHELL_CONF_AUTOSTART=1`
+to run it automatically at boot.
+
+```text
+run ticker demo 1000
+set demo 500
+show demo
+```
+
+The interpreter yields between lines and waits for INIT, cleanup, pending
+connections and storage. A failed command stops the script. Earlier
+successful commands remain in effect. Recursive execution and interactive
+loader commands are rejected. The read-only monitor disables scripts.
+
+## SH10 · Interactive editing
+
+Enable `SHELL_CONF_EDIT` for left and right arrows, Home, End, Delete,
+Backspace, Ctrl-A, Ctrl-E and Ctrl-U. Movement and deletion use UTF-8 scalar
+boundaries. Echo requires a terminal that supports ANSI erase-to-end-of-line.
+Keep the line within one terminal row. Enter `ru`, Tab, a space, `tick`,
+Tab and ` fast 100` to start the ticker. `SHELL_CONF_COMPLETION` inserts
+the common prefix of matching commands or registered names.
+
+`SHELL_CONF_HISTORY` sets the number of recalled commands. With a nonzero
+count, attach a zero-initialized `shell_history_t` through `console.history`
+**after** `process_new`. Up and Down also preserve an unfinished draft.
+The lab uses two lines plus one draft. Storage costs
+`(count + 1) × SHELL_CONF_LINE + 3` bytes. Script lines stay out of history.
+Both history and completion automatically enable editing. All three are
+disabled by default.
+
+### Release checks
+
+Run `bash tools/test_shell.sh host avr rp2 turns` with `PROTOSIM` set to the
+simulator. The final column measures the longest observed `process_run()`
+in microseconds over 300 ms, including startup. The minimal trace launches
+by number, lists processes and lists connections. The full trace also
+creates a named pipeline and edits its source period. These are separate
+workloads. The size columns exclude the timing harness.
+
+| Target | 40-shell flash / RAM | 46-shell-lab flash / RAM | Minimal / full µs |
+|---|---:|---:|---:|
+| ATmega328P | 8762 / 646 | 15570 / 1081 | 368 / 784 |
+| ATmega2560 | 8962 / 646 | 15806 / 1081 | 376 / 812 |
+| RP2040 | 17312 / 2384 | 24020 / 2892 | 409 / 409 |
+| RP2350 | 16028 / 2020 | 22668 / 2528 | 401 / 402 |
+
+On each target, Protosim on Linux and the Windows build under isolated
+Wine emitted the same 77 UART bytes after autostart, `show demo`,
+`set demo 128` and `show demo`. The ATtiny85 numeric example uses
+6274 bytes of flash and 275 bytes of static RAM. These measurements cover
+simulation. Board timing and native Windows remain separate checks.
