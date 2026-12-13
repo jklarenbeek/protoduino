@@ -12,8 +12,10 @@ Orders **01–04** passed their host and simulator checks. [Order 04](optimizati
 reduced an unchanged buffered frame to 504 simulated µs on ATmega2560,
 59 on RP2040 and 38 on RP2350. All three still sent zero bytes.
 [Orders 05–07](#05-to-07-terminal-canvas-and-pointer-checks) passed the terminal,
-host and simulator checks. [Order 08](optimization-campaign.md#10-board-and-uart-comparison) has a working
-three-rate test and needs physical UART captures.
+host and simulator checks. [Order 08](optimization-campaign.md#10-board-and-uart-comparison)
+checks the chip and clock, measures concurrent UTF-8 scans separately
+from rendering and compares [eleven recordings](optimization-campaign.md#capture-a-board).
+Physical UART captures are still needed.
 See [section 7](#7-compatibility) for the application interface.
 
 ---

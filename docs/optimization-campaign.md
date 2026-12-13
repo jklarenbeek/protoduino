@@ -86,7 +86,7 @@ The script writes the test ELFs and raw reference captures under
 `tools/out`. It never flashes a board.
 
 ```sh
-bash tools/test_board_uart.sh avr rp2
+bash tools/test_board_uart.sh host avr rp2
 BOARD_PEER=0 BOARD_RATES=115200 bash tools/test_board_uart.sh rp2
 ```
 
@@ -95,6 +95,12 @@ space-separated `BOARD_RATES` from 4800 to 1000000. In the filename,
 `p1` runs a UTF-8 scan on the second RP2 core, and `p0` uses one core.
 The foreground measures 32 rounds of length, validation and search at
 each of four byte alignments. Both cores scan the same bytes in place.
+The UART2 report identifies the MCU, configured clock and baud. It
+samples the peer counter immediately around the scan batch. The previous
+probe included rendering, so a peer running only during a UART stall
+could pass. The checker used to accept an ATmega2560 recording against
+an RP2040 single-core reference when both screens matched. It now
+requires the same chip, clock, rate, core activity and terminal bytes.
 The probe lives entirely under `tools` and adds no firmware dependency.
 
 | Target | Baud | Flash / RAM B | Longest event delay µs | Scan batch µs | TX waits |
@@ -123,6 +129,24 @@ on Linux and under Wine 11.23. The [UART checker](../tools/board_uart.py)
 reported zero change in event delay and scan time across all 22 replays.
 These are simulator controls for the board comparison below.
 
+### UART2 controls
+
+The table above preserves the first run. With Protosim v1.0.10 the
+UART2 probe retained every event delay, retry count and frame size.
+RP2350 dual-core scans changed from 996 to 995 µs. Every other scan
+time stayed the same. Both RP2 peers completed 32 passes during each
+dual-core scan window, independent of baud. The eleven new transcripts
+matched byte for byte on Linux and Windows under isolated Wine 11.23.
+The same files passed the recorder through a pseudo-terminal.
+
+| Target and clock | Flash B at 9600 / 115200 / 1000000 | Static RAM B |
+|---|---|---:|
+| ATmega2560 16 MHz | 14862 / 14862 / 14864 | 4068 |
+| RP2040 125 MHz p1 | 28648 / 28640 / 28656 | 5608 |
+| RP2350 150 MHz p1 | 27512 / 27512 / 27520 | 5252 |
+| RP2040 125 MHz p0 | – / 28384 / – | 5600 |
+| RP2350 150 MHz p0 | – / 27232 / – | 5244 |
+
 ### Capture a board
 
 Use the matching ELF and UART0 at the selected baud, 8N1 with no flow
@@ -132,10 +156,13 @@ Opening some serial adapters can reset the board. The recorder sends no
 protocol bytes. Keep the raw file for the campaign evidence.
 
 ```sh
-python3 tools/board_uart.py tools/out/board_uart-rp2040-115200-p1.bin \
-    --port /dev/ttyUSB0 --save tools/out/pico-115200.bin
-python3 tools/board_uart.py tools/out/board_uart-rp2040-115200-p1.bin \
-    --capture tools/out/pico-115200.bin
+mkdir -p tools/out/measured
+name=board_uart-rp2040-115200-p1.bin
+python3 tools/board_uart.py "tools/out/$name" \
+    --port /dev/ttyUSB0 --save "tools/out/measured/$name"
+python3 tools/board_uart.py "tools/out/$name" --capture "tools/out/measured/$name"
+# After collecting all eleven recordings
+python3 tools/board_uart.py tools/out --matrix tools/out/measured
 ```
 
 The [checker](../tools/board_uart.py) compares the terminal bytes and
@@ -143,6 +170,11 @@ checks the frame order, declared rate, event counts and peer activity.
 Real timings may differ. It reports both timing deltas. A pseudo-terminal
 replay passed all eleven captures. Eight altered or incomplete recordings
 failed, including a changed cursor address and malformed UTF-8.
+The matrix checks the three rates on each target and the two RP2
+single-core controls. It refuses missing files and a reference used as
+its own capture. A copy can still pass. Keep the hardware setup and
+recording source with the files. Older unlabelled reports can be read
+individually. Rebuild both ends for a UART2 comparison.
 
 **Next gate.** Record the board, clock, adapter and each measured delta.
 Repeat at all three rates and compare single-core and dual-core runs on
