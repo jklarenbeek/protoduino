@@ -57,7 +57,10 @@ The [shell campaign](shell-campaign.md) passed SH01–SH10. Library
 [TUI orders 05–07](tui-roadmap.md#05-to-07-terminal-canvas-and-pointer-checks)
 passed the host, terminal and simulator checks. The remaining gates need
 physical measurements for **10**, library **03a** and **03c**, and TUI **08**.
-Protosim **09** needs a native Windows host.
+[Protosim 09](https://github.com/jklarenbeek/protosim/actions/runs/49136674441)
+passed the AVR demo and 30 RP2 checks on native Windows Server 2025.
+That run used Protosim's firmware examples. The Protoduino UART
+comparison below used Linux and Wine.
 
 The [library campaign](library-campaign.md) tracks new modules alongside
 these orders. Its [ADC measurements](library-campaign.md#01-evidence-12-december-2026)
@@ -76,8 +79,11 @@ changing one digit sends seven. The checker excludes the three frame
 markers and the measurement report from those counts.
 
 Run these from the Protoduino root with the usual AVR and Pico SDK build
-tools, Node.js, Python 3 and Protosim v1.0.8. The script writes the test
-ELFs and raw reference captures under `tools/out`. It never flashes a board.
+tools, Node.js, Python 3 and Protosim. Use a build with the
+[RP2350 SRAM fix](https://github.com/jklarenbeek/protosim/commit/32f8039a80a8510dd6a96330a0d5c5ddf8718a42)
+to load the Pico SDK stack on hosts with fortified memory checks.
+The script writes the test ELFs and raw reference captures under
+`tools/out`. It never flashes a board.
 
 ```sh
 bash tools/test_board_uart.sh avr rp2
@@ -110,6 +116,12 @@ isolated Wine. The second core completed work in every p1 run. The TX
 wait count measures retries in a continuously serviced loop. The largest
 observed AVR delay was at 1 Mbaud, despite only two waits. The simulator
 cannot establish a physical upper bound.
+
+The original references used Protosim v1.0.8. After the SRAM fix, the
+same eleven ELFs from Protoduino v0.0.13 produced byte-identical output
+on Linux and under Wine 11.23. The [UART checker](../tools/board_uart.py)
+reported zero change in event delay and scan time across all 22 replays.
+These are simulator controls for the board comparison below.
 
 ### Capture a board
 
