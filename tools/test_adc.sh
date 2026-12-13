@@ -41,11 +41,6 @@ example() {
         { tail -12 "$tmp/log"; exit 1; }
     printf '%sV\r\n' "$volts" "$volts" "$volts" > "$tmp/expected"
     cmp "$tmp/expected" "$tmp/uart"
-    # RP2350 GPIO output is still experimental in Protosim.
-    if [[ $chip == rp2350 ]]; then
-        echo "PASS shared ADC voltage output on $chip (GPIO unchecked)"
-        return
-    fi
     awk -v pin="$pin" '
       $1 == "[PIN]" && index($2, pin "=") == 1 && $4 >= 200 {
         if ($4 >= 240 && $4 < 260) first=$2

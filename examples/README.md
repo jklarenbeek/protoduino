@@ -60,6 +60,8 @@ sketch decides what is connected to what.
 | `33-your-own-module` | Writing one: the five rules of a module, in a sketch. |
 | [`34-regex`](4-modules/34-regex) | Validate UTF-8 serial records on a pipe, optionally on the second RP core. Select a [generated DFA](../docs/regex.md#fixed-records-with-a-generated-dfa) with `-DREGEX_CONF_ENABLED=1 -DREGEX_CONF_DFA=1`. |
 | [`35-shared-adc`](4-modules/35-shared-adc) | Use a potentiometer and a supply monitor together. Two AVR processes [share the ADC](../docs/adc.md) while other processes run. |
+| [`36-button`](4-modules/36-button) | Connect a push button to ground on D2 or GP2. The LED follows [debounced presses and releases](../docs/buttons.md) while other processes run. |
+| [`37-i2c`](4-modules/37-i2c) | Write and read a simulated [I²C register device](../docs/i2c.md) with two queued requests. UART0 prints `24°C` at 9600 baud. No wiring required. |
 
 ## 5 Systems
 

@@ -98,8 +98,8 @@ already stable input.
 
 The same example uses the existing Pico SDK path on RP2. Select GP26 for
 ADC0. The supply reading assumes the Pico's VSYS divider on GP29. The AVR
-bus and polling code are excluded. The RP2350 simulator produced the
-voltage text but no GP25 transitions. Verify the LED on the board.
+bus and polling code are excluded. The [GPIO recheck](library-campaign.md#gpio-recheck-13-december-2026)
+with Protosim order 08 confirmed both GP25 transitions on both chips.
 
 ## Reproduce the measurements
 

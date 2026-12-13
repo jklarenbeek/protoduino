@@ -47,6 +47,8 @@ Process types you connect instead of write, a command line for a running system,
 - **Implementation**: [`src/mod/`](./src/mod), [`src/sys/module.h`](./src/sys/module.h), [`src/sys/elf.h`](./src/sys/elf.h), [`boot/`](./boot)
 - **Features**: `ticker | blink` style pipes with `process_connect`, a shell that fits an ATtiny85, flash slots, a 2 KB bootloader that takes the unmodified `.elf` file.
 - [Share the AVR ADC](./docs/adc.md) between `sense` and `vcc` while other processes run. A standalone C interface works without the scheduler.
+- [Debounce buttons and read rotary encoders](./docs/buttons.md) in plain C or C++. The optional `button` process sends one byte per event.
+- [Queue I²C transactions](./docs/i2c.md) from multiple clients in C or C++. Try the optional scheduler process with a simulated register device. Physical controllers still need a driver.
 - **Small parts**: on an ATtiny85, 45 or 25 the shell moves to the PC and the part keeps a [port](./src/mod/port.h); three appliances show it: a [keeper](./examples/6-attiny/51-keeper) for another board, a [sentinel](./examples/6-attiny/52-sentinel) that sleeps and records, a [regulator](./examples/6-attiny/53-regulator).
 
 ### 6. [Unicode & UTF-8 Support](./docs/unicode.md)
@@ -167,8 +169,8 @@ Most examples in this repository include a `.ino` file. These folders also defin
 ## 📂 Project Structure
 
 - `src/sys/`: Core kernel, protothreads, IPC, the ELF stream and the load thread.
-- `src/mod/`: Modules: process types in a header each (ticker, blink, upper, vcc, shell, loader, port, and the ones for signals: sense, pulse, smooth, limit, curve, pwm, record, keeper).
-- `src/lib/`: Utility libraries (UTF-8, math, ring buffers).
+- `src/mod/` contains process types for pipelines, including ticker, button, blink, upper, vcc, shell, loader, port, sense, pulse, smooth, limit, curve, pwm, record and keeper.
+- `src/lib/` contains utility libraries for UTF-8, input, math and ring buffers.
 - `src/cpu/avr/`: Hardware-specific UART, clock and flash drivers.
 - `boot/`: The bootloader and the script that builds it.
 - `ld/`: Linker script of a loadable module.

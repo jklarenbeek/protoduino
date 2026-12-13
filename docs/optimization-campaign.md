@@ -33,8 +33,18 @@ in a developer's checkout.
 | 14 | 05–06 | Verified in simulation | Resolve PD21. Reach a [deferred error handler](#14-deferred-process-errors) without an external wake or application post. Verify the loader still reports refused modules. |
 
 [TUI order 04](#tui-04-idle-frames) passed on ATmega2560, RP2040 and
-RP2350. Return to Protosim **08** next for GPIO and PWM traces before
-the sleep checks in **08g**. The [TUI campaign](tui-roadmap.md#5-implementation-tasks)
+RP2350. Protosim **08** restored RP2350 GPIO traces and core 0 edge
+interrupts. [Library order 02](library-campaign.md#02-evidence-13-december-2026)
+confirmed one press and release on all four targets. Protosim **08i**
+now verifies PWM timing and reset on both RP2 targets.
+[Library order 03](library-campaign.md#03-evidence-13-december-2026)
+kept scheduler turns at or below 48 µs on AVR and 4 µs on RP2 with a
+delayed fake I²C controller. Protosim **08g** now skips idle rounds
+on RP2350. The 3,000-value `61-cross-core` workload at 1:64 retained its
+UART bytes and 3,204.644 ms of simulated time on Linux and Windows under
+Wine. Take independent SPI order **03b** next, then return to Protosim
+**06**. I²C hardware verification remains in **03a**.
+The [TUI campaign](tui-roadmap.md#5-implementation-tasks)
 continues with terminal widths in order 05 and the independent cell
 editing API in order 06.
 
